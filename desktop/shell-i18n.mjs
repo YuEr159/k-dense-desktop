@@ -94,6 +94,12 @@ const COPY = {
     "context.copyLink": "Copy link address",
     "context.inspect": "Inspect element",
 
+    "download.saved": "Saved {name}",
+    "download.savedBody": "In your Downloads folder.",
+    "download.failed": "{name} could not be downloaded",
+    "download.failedBody": "{reason}",
+    "download.show": "Show in folder",
+
     "about.credits": "Local AI research assistant. Based on K-Dense BYOK by K-Dense Inc., MIT licensed.",
   },
   zh: {
@@ -176,6 +182,12 @@ const COPY = {
     "context.openLink": "在浏览器中打开链接",
     "context.copyLink": "复制链接地址",
     "context.inspect": "检查元素",
+
+    "download.saved": "已保存 {name}",
+    "download.savedBody": "文件已存入「下载」文件夹。",
+    "download.failed": "{name} 下载失败",
+    "download.failedBody": "{reason}",
+    "download.show": "在文件夹中显示",
 
     "about.credits": "本地 AI 研究助手。基于 K-Dense Inc. 的 K-Dense BYOK，MIT 许可。",
   },

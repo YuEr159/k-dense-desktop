@@ -11,6 +11,7 @@
     "main.mjs",
     "service-manager.mjs",
     "preflight.mjs",
+    "download-path.mjs",
     "runtime-env.mjs",
     "shell-i18n.mjs",
     "shell-log.mjs",

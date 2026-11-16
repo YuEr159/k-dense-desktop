@@ -10,7 +10,7 @@
  * renderer is a real Chromium page talking to the same origins the browser
  * build expects.
  */
-import { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, nativeTheme, Notification, screen, shell, Tray } from "electron";
+import { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, nativeTheme, Notification, screen, session, shell, Tray } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -25,6 +25,7 @@ import {
   stopServices,
 } from "./service-manager.mjs";
 import { checkRuntime } from "./preflight.mjs";
+import { chooseSavePath } from "./download-path.mjs";
 import { runtimeEnvironment } from "./runtime-env.mjs";
 import { appName, currentLanguage, setLanguageFromLocale, t } from "./shell-i18n.mjs";
 import { captureConsole, logPath, logsDirectory, logServiceLine, openLog, write as logLine } from "./shell-log.mjs";
@@ -709,6 +710,62 @@ function attachContextMenu(window) {
   });
 }
 
+/**
+ * Save downloads without a prompt.
+ *
+ * Electron's default is a native save dialog per download, and inside this app
+ * that is wrong twice: the dialog costs about a second to appear (it read as
+ * "the download is slow"), and the files are agent output the user already
+ * asked for — a dialog per figure is friction, not consent. Answering
+ * `will-download` and calling `setSavePath` skips the dialog entirely and drops
+ * the file into the OS downloads folder under a non-colliding name, which is
+ * what a browser does.
+ *
+ * `setSavePath` must be called synchronously inside the handler or Electron
+ * falls back to prompting.
+ */
+function installDownloadHandler(session) {
+  session.on("will-download", (event, item) => {
+    let savePath;
+    try {
+      savePath = chooseSavePath(
+        app.getPath("downloads"),
+        item.getFilename(),
+        item.getURL(),
+      );
+      item.setSavePath(savePath);
+    } catch (error) {
+      // A read-only downloads folder, a name the OS rejects, a full disk — say
+      // so instead of dropping the file with no trace. Leaving `savePath`
+      // unset is the fallback: Electron then shows its own dialog, which the
+      // user can still complete somewhere writable.
+      logLine("shell", `download failed to start: ${error?.message ?? error}`);
+      return;
+    }
+    const name = path.basename(savePath);
+    item.once("done", (_event, state) => {
+      logLine("shell", `download ${state}: ${savePath}`);
+      if (state !== "completed") {
+        if (Notification.isSupported()) {
+          new Notification({
+            title: t("download.failed", { name }),
+            body: t("download.failedBody", { reason: state }),
+          }).show();
+        }
+        return;
+      }
+      if (!Notification.isSupported()) return;
+      const notification = new Notification({
+        title: t("download.saved", { name }),
+        body: t("download.savedBody"),
+        silent: true,
+      });
+      notification.on("click", () => shell.showItemInFolder(savePath));
+      notification.show();
+    });
+  });
+}
+
 /** Same-origin as the local UI, including the app-opened popups it relies on. */
 function isInternalUrl(rawUrl) {
   try {
@@ -1005,6 +1062,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    // Before any window exists: a download can only start once a page is up,
+    // but registering here keeps it off the boot path either way.
+    installDownloadHandler(session.defaultSession);
     // The shell speaks whichever language the interface is in. That choice
     // lives in the page's localStorage, so asking the system (as this used to)
     // meant a Chinese splash over an English app whenever the two disagreed.
