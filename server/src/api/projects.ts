@@ -40,6 +40,13 @@ import {
   writeCompactionSettings,
 } from "../agent/compaction-settings.ts";
 import {
+  RETRY_BOUNDS,
+  readProviderRetryInfo,
+  readRetrySettings,
+  validateRetryPatch,
+  writeRetrySettings,
+} from "../agent/retry-settings.ts";
+import {
   MAX_PROJECT_INSTRUCTIONS,
   readProjectInstructions,
   validateProjectInstructions,
@@ -154,6 +161,45 @@ export async function registerProjectRoutes(app: FastifyInstance): Promise<void>
       modelOverrides: readModelOverrides(paths),
       bounds: COMPACTION_BOUNDS,
     };
+  });
+
+  // Per-project retry policy (stored in sandbox/.pi/settings.json → retry.*).
+  app.get<{ Params: { projectId: string } }>("/projects/:projectId/retry", async (req, reply) => {
+    if (!getProject(req.params.projectId)) {
+      reply.code(404);
+      return { detail: "Project not found" };
+    }
+    const paths = resolvePaths(req.params.projectId);
+    return {
+      ...readRetrySettings(paths),
+      provider: readProviderRetryInfo(paths),
+      bounds: RETRY_BOUNDS,
+    };
+  });
+
+  app.put<{ Params: { projectId: string } }>("/projects/:projectId/retry", async (req, reply) => {
+    if (!getProject(req.params.projectId)) {
+      reply.code(404);
+      return { detail: "Project not found" };
+    }
+    const error = validateRetryPatch(req.body);
+    if (error) {
+      reply.code(400);
+      return { detail: error };
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const paths = resolvePaths(req.params.projectId);
+    const written = writeRetrySettings(paths, {
+      ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+      ...(typeof body.maxRetries === "number" ? { maxRetries: body.maxRetries } : {}),
+      ...(typeof body.baseDelayMs === "number" ? { baseDelayMs: body.baseDelayMs } : {}),
+      ...(typeof body.maxAgentDelayMs === "number" ? { maxAgentDelayMs: body.maxAgentDelayMs } : {}),
+    });
+    if (!written) {
+      reply.code(409);
+      return { detail: "sandbox/.pi/settings.json is not valid JSON; fix it before changing retry settings" };
+    }
+    return { ...written, provider: readProviderRetryInfo(paths), bounds: RETRY_BOUNDS };
   });
 
   // Raw-data guard policy (sandbox/.kady/policy.json; read by lead and children).

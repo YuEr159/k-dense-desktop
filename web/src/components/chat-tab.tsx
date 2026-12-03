@@ -1813,6 +1813,7 @@ export const ChatTab = forwardRef<ChatTabHandle, ChatTabProps>(function ChatTab(
     status,
     reconnecting,
     runState,
+    retrying,
     send,
     stop,
     steer,
@@ -2498,6 +2499,13 @@ export const ChatTab = forwardRef<ChatTabHandle, ChatTabProps>(function ChatTab(
         {(reconnecting || (!initialSessionReady && !getSessionId())) && (
           <p role="status" className="mb-2 text-xs text-muted-foreground">
             {reconnecting ? "Reconnecting to this run…" : "Restoring this conversation… Retrying if the server is unavailable."}
+          </p>
+        )}
+        {retrying && (
+          <p role="status" className="mb-2 text-xs text-amber-600 dark:text-amber-400" data-testid="retrying-banner">
+            {`The provider failed — retrying (${retrying.attempt}/${retrying.max})`}
+            {retrying.delayMs ? ` in ${Math.max(1, Math.round(retrying.delayMs / 1000))}s` : ""}
+            {retrying.message ? `: ${retrying.message}` : "."}
           </p>
         )}
         <PromptInputProvider

@@ -491,7 +491,15 @@ export function toClientFrame(
     case "queue_update":
       return { type: "queue_update", steering: ev.steering, followUp: ev.followUp };
     case "auto_retry_start":
-      return { type: "retry", attempt: ev.attempt, max: ev.maxAttempts };
+      return {
+        type: "retry",
+        attempt: ev.attempt,
+        max: ev.maxAttempts,
+        ...(typeof ev.delayMs === "number" ? { delayMs: ev.delayMs } : {}),
+        ...(typeof ev.errorMessage === "string" && ev.errorMessage ? { message: ev.errorMessage } : {}),
+      };
+    case "auto_retry_end":
+      return { type: "retry_end", success: ev.success, attempt: ev.attempt };
     default:
       return null;
   }

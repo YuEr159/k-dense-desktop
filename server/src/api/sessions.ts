@@ -78,6 +78,7 @@ import {
 } from "../agent/session-registry.ts";
 import { parseThinkingLevel } from "../agent/thinking.ts";
 import { readCompactionSettings, reserveForWindow } from "../agent/compaction-settings.ts";
+import { readRetrySettings } from "../agent/retry-settings.ts";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import {
   emptySnapshot,
@@ -143,6 +144,30 @@ function applyCompactionTrigger(session: AgentSession, paths: ReturnType<typeof 
   if (settings.autoCompactWindow === null || !window || window <= 0) return;
   session.settingsManager.applyOverrides({
     compaction: { reserveTokens: reserveForWindow(settings.autoCompactWindow, window) },
+  });
+}
+
+/**
+ * Hand this project's retry policy to the session before the run.
+ *
+ * Pi re-reads `sandbox/.pi/settings.json` only in its constructor, and the
+ * card writes the file from a different request, so an already-open chat
+ * would otherwise keep retrying under the policy it started with. Same
+ * reasoning as the compaction trigger above: a session-scoped override, not a
+ * file write.
+ */
+function applyRetrySettings(session: AgentSession, paths: ReturnType<typeof activePaths>): void {
+  const retry = readRetrySettings(paths);
+  // Best-effort: a real AgentSession always has a settingsManager, but this is
+  // a push of a saved preference, not part of accepting the run — a session
+  // that somehow lacks it keeps Pi's defaults rather than failing the request.
+  session.settingsManager?.applyOverrides({
+    retry: {
+      enabled: retry.enabled,
+      maxRetries: retry.maxRetries,
+      baseDelayMs: retry.baseDelayMs,
+      maxAgentDelayMs: retry.maxAgentDelayMs,
+    },
   });
 }
 
@@ -956,6 +981,10 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
         // writing it to the shared file instead would make every other tab's
         // models compact at a point computed for this one.
         applyCompactionTrigger(session, paths);
+
+        // A saved retry change must reach tabs that are already open: Pi reads
+        // the settings file once, when the session is built.
+        applyRetrySettings(session, paths);
 
         // Model selection can change the context window. Refresh the baseline
         // value and publish the configured model's usage before prompt().

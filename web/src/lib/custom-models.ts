@@ -76,3 +76,36 @@ export async function saveCustomProviders(
   if (!res.ok || !data?.providers) throw new Error(data?.detail || `saveCustomProviders ${res.status}`);
   return { providers: data.providers, configured: data.configured ?? {} };
 }
+
+/** One model id a server reported serving. */
+export interface DiscoveredModel {
+  id: string;
+  name?: string;
+}
+
+/**
+ * Ask the server at `baseUrl` which models it serves.
+ *
+ * The key travels as typed (or `keepApiKey` for an already-saved server), so
+ * discovery works before the first save. A server with no listing endpoint is
+ * reported as an error message the card shows verbatim — the user then adds
+ * ids by hand.
+ */
+export async function discoverCustomModels(input: {
+  baseUrl: string;
+  api: CustomModelApi;
+  apiKey?: string;
+  keepApiKey?: boolean;
+  id?: string;
+}): Promise<DiscoveredModel[]> {
+  const res = await apiFetch("/custom-models/discover", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json().catch(() => null)) as
+    | { models?: DiscoveredModel[]; detail?: string }
+    | null;
+  if (!res.ok || !data?.models) throw new Error(data?.detail || `discoverCustomModels ${res.status}`);
+  return data.models;
+}

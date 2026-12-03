@@ -2,7 +2,7 @@
 
 /**
  * Settings → Project → General: everything that belongs to one project,
- * as four independently-saved cards so a failing section never leaves the
+ * as five independently-saved cards so a failing section never leaves the
  * others half-written.
  */
 
@@ -16,15 +16,18 @@ import {
   getProjectCompaction,
   getProjectGuardPolicy,
   getProjectInstructionsStatus,
+  getProjectRetry,
   getProjectUserInstructions,
   putProjectCompaction,
   putProjectGuardPolicy,
+  putProjectRetry,
   putProjectUserInstructions,
   restoreProjectInstructions,
   type CompactionSettingsResponse,
   type GuardPolicy,
   type InstructionsStatus,
   type Project,
+  type RetrySettingsResponse,
 } from "@/lib/projects";
 import { notifyProjectBudgetChanged, useProjectCost } from "@/lib/use-project-cost";
 import { useProjects } from "@/lib/use-projects";
@@ -682,6 +685,175 @@ function CompactionCard({ projectId }: { projectId: string }) {
   );
 }
 
+function RetryCard({ projectId }: { projectId: string }) {
+  const [initial, setInitial] = useState<RetrySettingsResponse | null>(null);
+  const [enabled, setEnabled] = useState(true);
+  const [maxRetries, setMaxRetries] = useState("");
+  const [baseDelay, setBaseDelay] = useState("");
+  const [maxDelay, setMaxDelay] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const adopt = useCallback((settings: RetrySettingsResponse) => {
+    setInitial(settings);
+    setEnabled(settings.enabled);
+    setMaxRetries(String(settings.maxRetries));
+    setBaseDelay(String(settings.baseDelayMs));
+    setMaxDelay(String(settings.maxAgentDelayMs));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setInitial(null);
+    getProjectRetry(projectId)
+      .then((settings) => {
+        if (!cancelled) adopt(settings);
+      })
+      .catch((cause) => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : "Failed to load");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [adopt, projectId]);
+
+  const dirty = Boolean(
+    initial &&
+      (enabled !== initial.enabled ||
+        maxRetries.trim() !== String(initial.maxRetries) ||
+        baseDelay.trim() !== String(initial.baseDelayMs) ||
+        maxDelay.trim() !== String(initial.maxAgentDelayMs)),
+  );
+
+  const save = async () => {
+    if (!initial) return;
+    setError(null);
+    setSaved(false);
+    const { bounds } = initial;
+    const check = (value: string, label: string, range: { min: number; max: number }) => {
+      const n = Number(value);
+      if (!Number.isInteger(n) || n < range.min || n > range.max) {
+        throw new Error(`${label} must be a whole number between ${range.min} and ${range.max}`);
+      }
+      return n;
+    };
+    try {
+      setSaving(true);
+      const next = await putProjectRetry(projectId, {
+        enabled,
+        maxRetries: check(maxRetries, "Retries", bounds.maxRetries),
+        baseDelayMs: check(baseDelay, "Base delay", bounds.baseDelayMs),
+        maxAgentDelayMs: check(maxDelay, "Delay cap", bounds.maxAgentDelayMs),
+      });
+      adopt(next);
+      setSaved(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Save failed");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <SettingsCard
+      id="retry"
+      title="Retries"
+      description="When a provider returns a transient error — overloaded, rate-limited, a dropped stream — Kady restarts that response instead of ending the run, waiting longer between attempts. Applies to runs started after saving, including in open chats."
+    >
+      {!initial ? (
+        error ? <SettingsError>{error}</SettingsError> : <p className="text-[11px] text-muted-foreground">Loading…</p>
+      ) : (
+        <div data-testid="retry-settings">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-xs">Retry transient provider errors</span>
+            <Switch checked={enabled} onCheckedChange={setEnabled} aria-label="Automatic retries" />
+          </div>
+          <div className="mt-3 grid gap-3 sm:grid-cols-3">
+            <label className="grid gap-1 text-[11px] text-muted-foreground">
+              Retries
+              <Input
+                type="number"
+                inputMode="numeric"
+                min={initial.bounds.maxRetries.min}
+                max={initial.bounds.maxRetries.max}
+                step={1}
+                value={maxRetries}
+                onChange={(e) => setMaxRetries(e.target.value)}
+                aria-label="Retry count"
+                className="h-8 text-xs"
+                disabled={!enabled}
+              />
+              <span className="text-[10px]">
+                {initial.bounds.maxRetries.min}–{initial.bounds.maxRetries.max} · 0 fails at once
+              </span>
+            </label>
+            <label className="grid gap-1 text-[11px] text-muted-foreground">
+              Base delay (ms)
+              <Input
+                type="number"
+                inputMode="numeric"
+                min={initial.bounds.baseDelayMs.min}
+                max={initial.bounds.baseDelayMs.max}
+                step={500}
+                value={baseDelay}
+                onChange={(e) => setBaseDelay(e.target.value)}
+                aria-label="Base delay"
+                className="h-8 text-xs"
+                disabled={!enabled}
+              />
+              <span className="text-[10px]">Then doubles each attempt</span>
+            </label>
+            <label className="grid gap-1 text-[11px] text-muted-foreground">
+              Longest wait (ms)
+              <Input
+                type="number"
+                inputMode="numeric"
+                min={initial.bounds.maxAgentDelayMs.min}
+                max={initial.bounds.maxAgentDelayMs.max}
+                step={1000}
+                value={maxDelay}
+                onChange={(e) => setMaxDelay(e.target.value)}
+                aria-label="Longest wait"
+                className="h-8 text-xs"
+                disabled={!enabled}
+              />
+              <span className="text-[10px]">A longer server-requested wait fails instead</span>
+            </label>
+          </div>
+          <p className="mt-3 text-[10px] leading-relaxed text-muted-foreground">
+            A chat shows the attempt count while it waits, and the run resumes on the same reply.
+            {initial.provider.maxRetries !== null || initial.provider.timeoutMs !== null || initial.provider.maxRetryDelayMs !== null ? (
+              <>
+                {" "}
+                The provider SDK layer also has its own limits
+                {initial.provider.maxRetries !== null ? ` (${initial.provider.maxRetries} request retries)` : ""}
+                {initial.provider.timeoutMs !== null ? `, ${Math.round(initial.provider.timeoutMs / 1000)}s timeout` : ""}
+                {initial.provider.maxRetryDelayMs !== null ? `, ${Math.round(initial.provider.maxRetryDelayMs / 1000)}s request-delay cap` : ""}
+                ; edit <span className="font-mono">retry.provider</span> in the project&apos;s
+                sandbox/.pi/settings.json to change those.
+              </>
+            ) : null}
+          </p>
+          <CardActions
+            dirty={dirty}
+            saving={saving}
+            saved={saved}
+            error={error}
+            onDiscard={() => {
+              adopt(initial);
+              setError(null);
+            }}
+            onSave={() => {
+              void save();
+            }}
+          />
+        </div>
+      )}
+    </SettingsCard>
+  );
+}
+
 export function ProjectSettingsPanel({ projectId }: { projectId: string }) {
   const { projects } = useProjects();
   const project = projects.find((candidate) => candidate.id === projectId) ?? null;
@@ -690,7 +862,7 @@ export function ProjectSettingsPanel({ projectId }: { projectId: string }) {
     <div className="flex flex-col gap-4">
       <SettingsHeader
         title={project ? `Project settings · ${project.name}` : "Project settings"}
-        description="Settings that belong to this project only: its name and budget, the agent's instructions, raw-data protection, and context compaction. Each card saves on its own."
+        description="Settings that belong to this project only: its name and budget, the agent's instructions, raw-data protection, context compaction, and retries. Each card saves on its own."
       />
       {!project ? (
         <p className="text-xs text-muted-foreground" role="status">
@@ -704,6 +876,7 @@ export function ProjectSettingsPanel({ projectId }: { projectId: string }) {
           <InstructionsCard projectId={project.id} />
           <GuardCard projectId={project.id} />
           <CompactionCard projectId={project.id} />
+          <RetryCard projectId={project.id} />
         </div>
       )}
     </div>

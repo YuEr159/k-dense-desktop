@@ -147,5 +147,35 @@ describe("CustomModelsCard", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save servers" }));
     expect(await screen.findByText("Every server needs an id")).toBeInTheDocument();
     expect(save).not.toHaveBeenCalled();
+  });it("fetches the server's models and merges only the ids it does not have", async () => {
+    vi.spyOn(lib, "getCustomProviders").mockResolvedValue([
+      { id: "hpc-vllm", name: "Lab", baseUrl: "http://gpu:8000/v1", api: "openai-completions", apiKeyMasked: "sk-9…cdef", apiKeySaved: true, models: [{ id: "llama", cost: { input: 0.5, output: 1.5, cacheRead: 0, cacheWrite: 0 } }], managed: true },
+    ]);
+    const discover = vi.spyOn(lib, "discoverCustomModels").mockResolvedValue([
+      { id: "llama" },
+      { id: "qwen3-32b", name: "Qwen3 32B" },
+    ]);
+    render(<CustomModelsCard />);
+    await screen.findByText("Custom model servers");
+    await userEvent.click(screen.getByRole("button", { name: "Fetch models from server 1" }));
+    await waitFor(() => expect(discover).toHaveBeenCalled());
+    // A saved key it never saw is reused server-side instead of being re-sent.
+    expect(discover.mock.calls[0][0]).toEqual({ baseUrl: "http://gpu:8000/v1", api: "openai-completions", keepApiKey: true, id: "hpc-vllm" });
+    // The priced model keeps its metadata; only the missing id is appended.
+    const rows = screen.getAllByLabelText(/model \d+ id$/);
+    expect(rows.map((r) => (r as HTMLInputElement).value)).toEqual(["llama", "qwen3-32b"]);
+    expect(await screen.findByText(/Found 2 models/)).toBeInTheDocument();
+  });
+
+  it("shows the discovery failure next to the server, not as a generic save error", async () => {
+    vi.spyOn(lib, "getCustomProviders").mockResolvedValue([
+      { id: "hpc-vllm", baseUrl: "http://gpu:8000/v1", api: "openai-completions", models: [{ id: "m" }], managed: true },
+    ]);
+    vi.spyOn(lib, "discoverCustomModels").mockRejectedValue(new Error("This server does not publish a model list; add the ids by hand."));
+    render(<CustomModelsCard />);
+    await screen.findByText("Custom model servers");
+    await userEvent.click(screen.getByRole("button", { name: "Fetch models from server 1" }));
+    expect(await screen.findByText(/does not publish a model list/)).toBeInTheDocument();
   });
 });
+

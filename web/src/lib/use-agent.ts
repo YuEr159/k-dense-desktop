@@ -161,6 +161,16 @@ export function parseContextUsage(value: unknown): ContextUsage | null {
 type Status = "ready" | "submitted" | "streaming" | "error";
 export type AgentRunState = "idle" | "running" | "done" | "error" | "blocked";
 
+/** One in-flight provider retry, from Pi's `auto_retry_start` frame. */
+export interface RetryState {
+  attempt: number;
+  max: number;
+  /** Backoff Pi is sleeping before the attempt, when it says so. */
+  delayMs?: number;
+  /** The provider error that triggered the retry. */
+  message?: string;
+}
+
 /** A frame from the backend SSE stream (see server/src/agent/events.ts). */
 export interface AgentFrame {
   type: string;
@@ -813,6 +823,7 @@ export function useAgent(projectId?: string) {
   const [status, setStatus] = useState<Status>("ready");
   const [reconnecting, setReconnecting] = useState(false);
   const [runState, setRunState] = useState<AgentRunState>("idle");
+  const [retrying, setRetrying] = useState<RetryState | null>(null);
   const [pendingSteers, setPendingSteers] = useState<string[]>([]);
   const [pendingFollowUps, setPendingFollowUps] = useState<string[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -852,8 +863,21 @@ export function useAgent(projectId?: string) {
       if (frame.type === "error") {
         consumer.outcome = frame.kind === "budget" ? "blocked" : "error";
         setRunState(consumer.outcome);
+        setRetrying(null);
       } else if (frame.type === "done") {
         consumer.sawDone = true;
+        setRetrying(null);
+      } else if (frame.type === "retry") {
+        // Pi restarts a transiently failed turn with backoff. Showing it keeps
+        // an 8-second pause from reading as a hang, and `retry_end` clears it.
+        setRetrying({
+          attempt: typeof frame.attempt === "number" ? frame.attempt : 1,
+          max: typeof frame.max === "number" ? frame.max : 1,
+          ...(typeof frame.delayMs === "number" ? { delayMs: frame.delayMs } : {}),
+          ...(typeof frame.message === "string" && frame.message ? { message: frame.message } : {}),
+        });
+      } else if (frame.type === "retry_end") {
+        setRetrying(null);
       } else if (frame.type === "run_start" && typeof frame.runId === "string") {
         consumer.currentRunId = frame.runId;
         lastRunIdRef.current = frame.runId;
@@ -1469,6 +1493,7 @@ export function useAgent(projectId?: string) {
       setMessages(consumer.transcript);
       setStatus("submitted");
       setRunState("running");
+      setRetrying(null);
 
       try {
         const id = await ensureSession(controller.signal);
@@ -1555,6 +1580,7 @@ export function useAgent(projectId?: string) {
 
   const stop = useCallback(async (): Promise<string[]> => {
     messagePublisher.flush();
+    setRetrying(null);
     clientFetchRef.current?.abort();
     const id = sessionIdRef.current;
     let restored: string[] = [];
@@ -1617,6 +1643,7 @@ export function useAgent(projectId?: string) {
     status,
     reconnecting,
     runState,
+    retrying,
     sessionId,
     send,
     stop,

@@ -343,6 +343,62 @@ export async function putProjectCompaction(
 }
 
 // ---------------------------------------------------------------------------
+// Retry policy (stored in sandbox/.pi/settings.json → retry.*)
+// ---------------------------------------------------------------------------
+
+export interface RetrySettings {
+  enabled: boolean;
+  /** Retries after the first failed attempt (0 = fail immediately). */
+  maxRetries: number;
+  /** Backoff base: attempt n waits `baseDelayMs * 2^(n-1)`. */
+  baseDelayMs: number;
+  /** Cap on one backoff sleep. */
+  maxAgentDelayMs: number;
+}
+
+/** Provider-SDK retries, shown read-only (they only reach SDK-backed providers). */
+export interface ProviderRetryInfo {
+  maxRetryDelayMs: number | null;
+  maxRetries: number | null;
+  timeoutMs: number | null;
+}
+
+export interface RetrySettingsResponse extends RetrySettings {
+  provider: ProviderRetryInfo;
+  bounds: {
+    maxRetries: { min: number; max: number };
+    baseDelayMs: { min: number; max: number };
+    maxAgentDelayMs: { min: number; max: number };
+  };
+}
+
+export async function getProjectRetry(id: string): Promise<RetrySettingsResponse> {
+  const res = await apiFetch(`/projects/${encodeURIComponent(id)}/retry`, {}, id);
+  if (!res.ok) throw new Error(`getProjectRetry ${res.status}`);
+  return (await res.json()) as RetrySettingsResponse;
+}
+
+export async function putProjectRetry(
+  id: string,
+  patch: Partial<RetrySettings>,
+): Promise<RetrySettingsResponse> {
+  const res = await apiFetch(
+    `/projects/${encodeURIComponent(id)}/retry`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    },
+    id,
+  );
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(body.detail || `putProjectRetry ${res.status}`);
+  }
+  return (await res.json()) as RetrySettingsResponse;
+}
+
+// ---------------------------------------------------------------------------
 // Raw-data guard policy (stored in sandbox/.kady/policy.json)
 // ---------------------------------------------------------------------------
 

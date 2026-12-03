@@ -22,6 +22,7 @@ import {
   validateCustomProviders,
   writeCustomProviders,
 } from "../agent/custom-models.ts";
+import { discoverModels } from "../agent/model-discovery.ts";
 import { getModelRuntime } from "../agent/session-registry.ts";
 import { credentialFieldFor } from "./credentials.ts";
 
@@ -32,6 +33,8 @@ export interface RegisterModelProviderRoutesOptions {
   refreshModels?: () => Promise<unknown>;
   /** Agent dir holding models.json (tests point this at a temp dir). */
   customModelsDir?: string;
+  /** Fetch used by `/custom-models/discover` (tests inject a fake server). */
+  fetchImpl?: typeof fetch;
 }
 
 function errorReply(
@@ -348,6 +351,40 @@ export async function registerModelProviderRoutes(
       return errorReply(reply, error);
     }
   });
+
+  // Ask one custom server which models it serves. The card calls this before
+  // saving, so the key travels as typed and never has to round-trip through
+  // models.json first; `savedApiKey` means "keep the key the server already
+  // holds", mirroring `keepApiKey` on the save path.
+  app.post<{ Body: { baseUrl?: unknown; api?: unknown; apiKey?: unknown; keepApiKey?: unknown; id?: unknown } | null }>(
+    "/custom-models/discover",
+    async (req, reply) => {
+      const body = req.body ?? {};
+      const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
+      if (!/^https?:\/\/[^\s]+$/.test(baseUrl)) {
+        reply.code(400);
+        return { detail: "baseUrl must be an http(s) URL" };
+      }
+      const api = typeof body.api === "string" ? body.api : "openai-completions";
+      let apiKey = typeof body.apiKey === "string" ? body.apiKey : undefined;
+      if (!apiKey && body.keepApiKey === true && typeof body.id === "string") {
+        // Read back the stored key for a server that is already saved.
+        const saved = listCustomProviders(options.customModelsDir).find((p) => p.id === body.id);
+        apiKey = saved?.apiKey;
+      }
+      const result = await discoverModels(
+        baseUrl,
+        api,
+        apiKey,
+        options.fetchImpl ?? fetch,
+      );
+      if (!result.ok) {
+        reply.code(502);
+        return { detail: result.error };
+      }
+      return { models: result.models };
+    },
+  );
 
   app.post<{ Body: { providerId?: string } | null }>(
     "/model-auth/flows",

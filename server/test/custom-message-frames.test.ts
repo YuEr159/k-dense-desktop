@@ -145,3 +145,31 @@ describe("toHistory system items", () => {
     expect(history[5].frames).toEqual([{ type: "text_delta", delta: "after compaction" }]);
   });
 });
+
+describe("toClientFrame retry", () => {
+  it("carries the attempt, cap, backoff delay and provider reason", () => {
+    expect(
+      toClientFrame({
+        type: "auto_retry_start",
+        attempt: 2,
+        maxAttempts: 3,
+        delayMs: 4000,
+        errorMessage: "503 Service Unavailable",
+      } as never),
+    ).toEqual({ type: "retry", attempt: 2, max: 3, delayMs: 4000, message: "503 Service Unavailable" });
+  });
+
+  it("omits an empty reason and a missing delay", () => {
+    expect(
+      toClientFrame({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 2000, errorMessage: "" } as never),
+    ).toEqual({ type: "retry", attempt: 1, max: 3, delayMs: 2000 });
+  });
+
+  it("maps auto_retry_end so the banner clears even mid-run", () => {
+    expect(toClientFrame({ type: "auto_retry_end", success: true, attempt: 2 } as never)).toEqual({
+      type: "retry_end",
+      success: true,
+      attempt: 2,
+    });
+  });
+});

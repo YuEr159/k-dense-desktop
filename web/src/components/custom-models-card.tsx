@@ -9,7 +9,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Loader2Icon, PlusIcon, ServerIcon, Trash2Icon } from "lucide-react";
+import { Loader2Icon, PlusIcon, RefreshCwIcon, ServerIcon, Trash2Icon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,7 @@ import { Switch } from "@/components/ui/switch";
 import {
   CUSTOM_MODEL_APIS,
   CUSTOM_THINKING_LEVEL_KEYS,
+  discoverCustomModels,
   getCustomProviders,
   saveCustomProviders,
   type CustomModelApi,
@@ -210,6 +211,9 @@ export function CustomModelsCard() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [configured, setConfigured] = useState<Record<string, boolean>>({});
+  /** Per-server "Fetching…" and per-server discovery error, by draft index. */
+  const [discovering, setDiscovering] = useState<Record<number, boolean>>({});
+  const [discoverError, setDiscoverError] = useState<Record<number, string | null>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -242,6 +246,54 @@ export function CustomModelsCard() {
     );
     setDirty(true);
   }, []);
+
+  /**
+   * Ask the server for its model list and merge it into the row.
+   *
+   * Merge, not replace: a model the user already priced and described keeps
+   * its metadata, and a discovered id the user deleted on purpose does not
+   * come back — the server is the source of *which ids exist*, the user is the
+   * source of how they are billed.
+   */
+  const discover = useCallback(
+    async (index: number) => {
+      const draft = drafts[index];
+      if (!draft) return;
+      setDiscovering((map) => ({ ...map, [index]: true }));
+      setDiscoverError((map) => ({ ...map, [index]: null }));
+      try {
+        const found = await discoverCustomModels({
+          baseUrl: draft.baseUrl.trim(),
+          api: draft.api,
+          ...(draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
+          ...(!draft.apiKey.trim() && draft.savedKeyMask ? { keepApiKey: true, id: draft.id.trim() } : {}),
+        });
+        setDrafts((ds) =>
+          ds.map((d, i) => {
+            if (i !== index) return d;
+            const known = new Set(d.models.map((m) => m.id.trim()).filter(Boolean));
+            const added: ModelRow[] = found
+              .filter((model) => !known.has(model.id))
+              .map((model) => ({ ...emptyModel(), id: model.id, ...(model.name ? { name: model.name } : {}) }));
+            // A single blank row is a placeholder, not a declared model; drop it
+            // so the listing is not headed by an empty input.
+            const base = d.models.filter((m) => m.id.trim() || d.models.length > 1);
+            return { ...d, models: [...base, ...added] };
+          }),
+        );
+        setDirty(true);
+        setNotice(`Found ${found.length} model${found.length === 1 ? "" : "s"}; new ids were added below.`);
+      } catch (exc) {
+        setDiscoverError((map) => ({
+          ...map,
+          [index]: exc instanceof Error ? exc.message : "Discovery failed",
+        }));
+      } finally {
+        setDiscovering((map) => ({ ...map, [index]: false }));
+      }
+    },
+    [drafts],
+  );
 
   const save = useCallback(async () => {
     const providers = providersFromDrafts(drafts);
@@ -473,6 +525,18 @@ export function CustomModelsCard() {
                 <PlusIcon className="size-3.5" />
                 Add model
               </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 text-[11px]"
+                disabled={!d.baseUrl.trim() || discovering[pi] === true}
+                aria-label={`Fetch models from server ${pi + 1}`}
+                onClick={() => void discover(pi)}
+              >
+                {discovering[pi] ? <Loader2Icon className="size-3.5 animate-spin" /> : <RefreshCwIcon className="size-3.5" />}
+                {discovering[pi] ? "Fetching…" : "Fetch models"}
+              </Button>
               {configured[d.id] === false && (
                 <Badge variant="outline" className="h-5 text-[10px] text-amber-600">
                   credentials unresolved
@@ -493,6 +557,11 @@ export function CustomModelsCard() {
                 Remove server
               </Button>
             </div>
+            {discoverError[pi] ? (
+              <p role="alert" className="mt-1.5 text-[11px] text-destructive">
+                {discoverError[pi]}
+              </p>
+            ) : null}
           </div>
         ))}
       </div>
