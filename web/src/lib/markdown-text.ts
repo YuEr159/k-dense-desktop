@@ -8,9 +8,70 @@
 /**
  * Insert a paragraph break before an ATX heading glued onto the previous line
  * (e.g. "…by condition:## Results"), which the stream concatenation can produce.
+ *
+ * This runs on every streamed chunk, so a false positive is much worse than a
+ * missed heading — it slices a sentence in half. Three guards decide it:
+ *
+ *   - It must look like a heading: one to six hashes, a space, then text. So
+ *     `#1`, `#TODO`, a bare `#` and a seven-hash run all stay literal.
+ *   - The character before the hashes must end a clause — punctuation, not a
+ *     letter, digit, or space. That is what separates "condition:## Results"
+ *     from "C# and F#" and from "issue # 5"; a heading already on its own line
+ *     is preceded by a newline and is left alone.
+ *   - The line must not be a table row. `| C# | 1 |` is cell text, and a cell
+ *     that is just `#` (`| # | Step |`) is a header, not a heading.
+ *
+ * Code spans and fences are copied through untouched, the same way
+ * `escapeUnpairedDollars` treats them.
  */
 function separateGluedHeadings(md: string): string {
-  return md.replace(/([^\n])(#{1,6}\s+\S)/g, "$1\n\n$2");
+  let out = "";
+  let i = 0;
+  while (i < md.length) {
+    const ch = md[i];
+
+    if (ch === "`") {
+      const run = /^`+/.exec(md.slice(i))![0];
+      const close = md.indexOf(run, i + run.length);
+      const end = close === -1 ? md.length : close + run.length;
+      out += md.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    if (ch !== "#") {
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    const run = /^#{1,6}/.exec(md.slice(i))![0];
+    const prev = md[i - 1];
+    const looksLikeHeading = /^#{1,6}\s+\S/.test(md.slice(i)) && md[i + run.length] !== "#";
+    const glued =
+      prev !== undefined &&
+      prev !== "\n" &&
+      prev !== "\\" &&
+      // Part of a longer hash run: `#######` is a paragraph, and the leftover
+      // hashes after a six-hash match are not a heading of their own.
+      prev !== "#" &&
+      !/[\p{L}\p{N}\s]/u.test(prev) &&
+      prev !== "|" &&
+      !inTableRow(md, i);
+    if (!looksLikeHeading || !glued) {
+      out += md.slice(i, i + run.length);
+      i += run.length;
+      continue;
+    }
+    out += "\n\n" + run;
+    i += run.length;
+  }
+  return out;
+}
+
+/** Does the line containing `at` start with a table pipe? */
+function inTableRow(md: string, at: number): boolean {
+  return md.slice(md.lastIndexOf("\n", at - 1) + 1).trimStart().startsWith("|");
 }
 
 /**

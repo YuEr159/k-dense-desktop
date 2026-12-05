@@ -156,6 +156,30 @@
   }
 }
 
+/*
+ * Markdown tables in a chat panel have ~430 px to work in, but auto table
+ * layout sizes a column by its longest unbreakable token. One long file name,
+ * DOI or DOI-ish id (`dror2024_XIST_conserved724_hg38.bed`) therefore pushes
+ * the whole table past the panel and the trailing column is clipped, which
+ * reads as a broken table rather than as a table that could be scrolled.
+ *
+ * `anywhere` is the load-bearing choice: unlike `break-word` it also lowers the
+ * element's min-content width, and min-content is exactly what auto table
+ * layout measures, so the column shrinks and the text wraps. `break-word` would
+ * leave the column at the long token's width.
+ *
+ * Headers get `normal` too. Streamdown ships `whitespace-nowrap` on `th`, which
+ * leaves `overflow-wrap` no opportunity to act, so a long header cell would
+ * still widen the table on its own.
+ */
+[data-streamdown="table"] th,
+[data-streamdown="table"] td {
+  overflow-wrap: anywhere;
+}
+[data-streamdown="table"] th {
+  white-space: normal;
+}
+
 @keyframes sync-flash {
   0% { opacity: 1; }
   70% { opacity: 1; }
