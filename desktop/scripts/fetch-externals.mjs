@@ -19,6 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { unzip } from "./unzip.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopRoot = path.resolve(here, "..");
@@ -290,23 +291,6 @@ async function download(spec, dest) {
   }
   throw new Error(`${spec.name}: every source failed (${lastError?.message})`);
 }
-
-/** Extract a .zip using the OS's own unzip support (Windows ships it). */
-function unzip(zipPath, destDir) {
-  fs.mkdirSync(destDir, { recursive: true });
-  const res =
-    process.platform === "win32"
-      ? spawnSync("powershell", [
-          "-NoProfile",
-          "-Command",
-          `Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${destDir}' -Force`,
-        ])
-      : spawnSync("unzip", ["-o", "-q", zipPath, "-d", destDir]);
-  if (res.status !== 0) {
-    throw new Error(`unzip failed: ${res.stderr?.toString() || res.status}`);
-  }
-}
-
 
 const MAC_UV = {
   arm64: {
