@@ -9,6 +9,7 @@ import { previewAnalysisPlan, freezeAnalysisPlan } from "../src/agent/notebook-p
 import { NotebookRobustnessService } from "../src/agent/notebook-robustness.ts";
 import { robustnessDir } from "../src/agent/robustness-store.ts";
 import { DurableModalJobManager } from "../src/modal/manager.ts";
+import { isTerminalModalState } from "../src/modal/types.ts";
 import { approvedBatchDir, approvedInputRoot } from "../src/modal/approved.ts";
 import { modalJobFiles } from "../src/modal/store.ts";
 import { summarizeRobustness, type RobustnessDraft, type RobustnessPreview } from "../../web/src/lib/notebook-robustness.ts";
@@ -44,7 +45,30 @@ afterEach(async () => { await manager.cancelProject(project); service.dispose();
 const prepare = (value = draft) => service.preview(project, source, { draft: value, planId, expectedPlanHead: head });
 const consent = (p: RobustnessPreview) => ({ digest: p.digest, approveRemote: true, reviewedScript: true, acknowledgeEstimates: true, acknowledgeUnverifiedPlanData: true, maxEstimatedUsd: p.totalReservationUsd });
 const approve = (p: RobustnessPreview) => service.approve(project, source, p.id, consent(p));
-const wait = async (p: RobustnessPreview) => { await Promise.all(p.jobs.map((j) => manager.wait(project, j.jobId, 5000))); return service.get(project, source, p.id); };
+/**
+ * Let the approved jobs finish before reading the workflow back.
+ *
+ * `manager.wait()` returns the current job on timeout instead of throwing, so a
+ * slow runner used to hand the assertions below a job that had not settled —
+ * the read came back `pending` and the test failed on a Windows CI machine that
+ * took 5.7 s for what takes 1.5 s here. Poll the returned job instead: keep
+ * asking while it is short of a terminal, reconciled state, and fail on a real
+ * deadline rather than returning an unsettled job that the next assertion would
+ * report as a confusing mismatch.
+ */
+const wait = async (p: RobustnessPreview) => {
+  const deadline = Date.now() + 60_000;
+  for (const j of p.jobs) {
+    let job = await manager.wait(project, j.jobId, 10_000);
+    while (!isTerminalModalState(job.state) || !job.accounting.reconciled) {
+      if (Date.now() >= deadline) {
+        throw new Error(`job ${j.jobId} did not settle within 60s (state ${job.state}, reconciled ${job.accounting.reconciled})`);
+      }
+      job = await manager.wait(project, j.jobId, 10_000);
+    }
+  }
+  return service.get(project, source, p.id);
+};
 
 describe("bounded robustness workflows", () => {
   it("previews exact snapshots and quotes without admitting work or reserving money", async () => {
