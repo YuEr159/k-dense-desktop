@@ -155,6 +155,45 @@ export function translateText(
 }
 
 /**
+ * Text nodes a merge rewrote, keyed by the element they belong to.
+ *
+ * Merging a run into its first node is what lets a `{0}` template match a
+ * sentence React split into fragments. It also stops the DOM mirroring React:
+ * the surplus nodes are blanked, but React still holds references to them, and
+ * the next time one of those values changes React writes into the blanked node
+ * — leaving the stale merge on screen beside it. A running tool call showed
+ * exactly that: "Elapsed 1.0s" became `已运行 1.0s3m 55s` once the timer passed
+ * a minute, because React only ever updated the node holding the number.
+ *
+ * Recording what was written lets the next pass put React's own values back
+ * first, so the run is re-translated from a DOM that agrees with React again.
+ */
+const mergedRuns = new WeakMap<
+  Element,
+  { nodes: Text[]; written: string[]; source: string[] }
+>();
+
+/**
+ * Undo this layer's last merge on `element`, if React has since changed any of
+ * the nodes it touched, so matching starts from React's own text again.
+ *
+ * Nodes React left alone keep the merge in place; only the ones whose value
+ * moved are restored, which is what makes the result follow the live value
+ * instead of pinning the first one.
+ */
+function restoreMergedRun(element: Element): void {
+  const record = mergedRuns.get(element);
+  if (!record) return;
+  // Nothing has been re-rendered since: the merged form is still current, and
+  // the record has to stay so a later React write can still be undone.
+  if (!record.nodes.some((node, i) => node.nodeValue !== record.written[i])) return;
+  mergedRuns.delete(element);
+  record.nodes.forEach((node, i) => {
+    if (node.nodeValue === record.written[i]) node.nodeValue = record.source[i];
+  });
+}
+
+/**
  * Walk a subtree and collect the text rewrites it would make (attributes are
  * rewritten in place).
  *
@@ -224,6 +263,11 @@ export function translateSubtree(
     // `keys from your <kbd>.env</kbd> file and run on your machine` must match
     // as one sentence, and the `<kbd>` must survive so the filename keeps its
     // styling.
+    //
+    // A merge from an earlier pass is undone first when React has since
+    // re-rendered any of those nodes, or the stale merge would take part in the
+    // match and the new value would land beside it.
+    restoreMergedRun(element);
     const parts = [...element.childNodes];
     if (parts.length < 2) continue;
 
@@ -265,10 +309,19 @@ export function translateSubtree(
         const texts = run.filter((child): child is Text => child.nodeType === Node.TEXT_NODE);
         for (const child of run) merged.add(child as Text);
         if (texts.length === 0) continue;
+        // Remember what React had and what we are about to write, so the next
+        // pass can tell "still showing our merge" from "React re-rendered this
+        // value" — see `restoreMergedRun`.
+        const source = texts.map((node) => node.nodeValue ?? "");
         if (texts[0].nodeValue !== translated) texts[0].nodeValue = translated;
         for (let i = 1; i < texts.length; i++) {
           if (texts[i].nodeValue !== "") texts[i].nodeValue = "";
         }
+        mergedRuns.set(element, {
+          nodes: texts,
+          written: texts.map((node) => node.nodeValue ?? ""),
+          source,
+        });
       }
     }
   }
@@ -347,6 +400,25 @@ function splitAtBreaks(parts: Node[]): Node[][] {
 }
 
 /**
+ * Elements that ride along with a tooltip's copy but are not part of the
+ * sentence: Radix appends an arrow and a visually-hidden duplicate of the body
+ * that it exposes to assistive tech.
+ *
+ * Left in, they widen the match text and every tooltip body whose dictionary
+ * entry does not describe them stops matching — the info tooltip's own
+ * description ("All API calls use keys from your <kbd>.env</kbd> file…") stayed
+ * English for exactly this reason. They are also positioned, absolutely, so a
+ * rebuild that re-inserts them shuffles the tooltip's layout. Ending the copy
+ * at the first one keeps them, in order, untouched.
+ */
+function endsCopy(el: Element): boolean {
+  return (
+    el.getAttribute("aria-hidden") === "true" ||
+    el.getAttribute("role") === "tooltip" ||
+    (el.tagName === "SPAN" && !(el.textContent ?? "").trim())
+  );
+}
+/**
  * Flatten an element's inline content into one string for matching.
  *
  * Returns `null` when the element contains anything that is not text or inline
@@ -361,7 +433,7 @@ function splitAtBreaks(parts: Node[]): Node[][] {
 function flattenInline(nodes: Node[]): {
   text: string;
   hasMarkup: boolean;
-  /** Set when the copy ended at a form control; only the prefix is rewritten. */
+  /** Set when the copy ended early; this node and everything after it is kept. */
   stopAt: Node | null;
   inline: { index: number; node: Element; text: string }[];
 } | null {
@@ -384,12 +456,25 @@ function flattenInline(nodes: Node[]): {
       stopAt = el;
       return false;
     }
+    // Same contract for a tooltip's arrow and its screen-reader duplicate.
+    if (endsCopy(el)) {
+      if (!text.trim()) return false;
+      stopAt = el;
+      return false;
+    }
     if (!INLINE_TAGS.has(el.tagName)) return false;
+    // An inline element with no text of its own is decoration, not a word: the
+    // arrow Radix appends to a tooltip, a spacer, an icon `<span>`. Mapping it
+    // to a `{n}` slot put a placeholder in the match text that no dictionary
+    // entry has, so the sentence around it never matched and stayed English.
+    // It contributes nothing to match against, so leave it out of the key.
+    const label = el.textContent ?? "";
+    if (!label.trim()) return true;
     // Skip what the layer must not read through, e.g. a `<code>` holding a
     // command: it is still part of the sentence visually, so keep it as
     // placeholder text rather than refusing the whole element.
     text += `{${inline.length}}`;
-    inline.push({ index: inline.length, node: el, text: el.textContent ?? "" });
+    inline.push({ index: inline.length, node: el, text: label });
     return true;
   };
 

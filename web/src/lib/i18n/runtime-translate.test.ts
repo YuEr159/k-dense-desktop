@@ -399,6 +399,58 @@ describe("translateSubtree", () => {
 
     for (const node of before) expect(node.parentNode).toBe(paragraph);
   });
+
+  /**
+   * A live-updating value must follow React, not the merge.
+   *
+   * ToolDuration renders `{"Elapsed "}{formatToolDuration(elapsed)}` and ticks
+   * once a second. Merging the run writes the Chinese into the first node and
+   * blanks the second, but React only ever re-renders the second — the value —
+   * so a long call showed "1.0s" and its current time at once (`1.0s3m55s`).
+   */
+  it("follows React when an interpolated value it merged changes", () => {
+    const host = document.createElement("div");
+    host.innerHTML = '<span class="tabular-nums">Elapsed 1.0s</span>';
+    const span = host.querySelector("span")!;
+    // What React rendered: the label and the value as separate nodes.
+    span.innerHTML = "";
+    span.append(document.createTextNode("Elapsed "), document.createTextNode("1.0s"));
+
+    apply(translateSubtree(host, matcher, noSkip));
+    expect(span.textContent).toBe("已运行 1.0s");
+
+    // React re-renders only the value node, as it does on the next tick.
+    (span.childNodes[1] as Text).nodeValue = "3m 55s";
+    apply(translateSubtree(host, matcher, noSkip));
+
+    expect(span.textContent).toBe("已运行 3m 55s");
+    expect(span.textContent).not.toContain("1.0s");
+  });
+
+  /**
+   * Radix appends an arrow and a screen-reader copy of the body to a tooltip's
+   * content, and both used to take part in the match: the arrow's empty
+   * `<span>` became a `{n}` slot no dictionary key has, so the info tooltip's
+   * description stayed English in the Chinese UI.
+   */
+  it("translates a tooltip body beside Radix's arrow and a11y copy", () => {
+    const host = document.createElement("div");
+    host.innerHTML =
+      "<b>K-Dense BYOK v0.15.0</b><br>" +
+      "Bring-your-own-key research assistant. All API calls use keys from your " +
+      "<kbd>.env</kbd> file and run on your machine." +
+      '<span style="position:absolute"></span>' +
+      '<span role="tooltip" style="clip:rect(0,0,0,0)">same</span>';
+
+    apply(translateSubtree(host, matcher, noSkip));
+
+    expect(host.textContent).toContain("自带密钥的研究助手");
+    expect(host.querySelector("kbd")!.textContent).toBe(".env");
+    // The decoration keeps its own position after the copy; re-ordering it
+    // would move an absolutely-positioned arrow out from under the bubble.
+    const trailing = [...host.querySelectorAll("span")].map((el) => el.getAttribute("role") ?? "");
+    expect(trailing).toEqual(["", "tooltip"]);
+  });
 });
 
 describe("buildMatcher", () => {
