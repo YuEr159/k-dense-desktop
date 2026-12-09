@@ -163,9 +163,12 @@ async function buildBackend() {
     seen.add(file);
     const text = fs.readFileSync(file, "utf8");
     sharedSources.set(file, path.relative(repoRoot, file).replaceAll("\\", "/"));
-    // Relative .ts imports inside the shared files pull in more shared files.
-    for (const m of text.matchAll(/from\s*["'](\.[^"']+)\.ts["']/g)) {
-      const next = path.resolve(path.dirname(file), m[1] + ".ts");
+    // Relative imports inside the shared files pull in more shared files.
+    // These are written without an extension (`from "./x"`), because that is
+    // what the Next bundler resolves and what web/ is typechecked against; the
+    // `.ts` form is accepted too so either spelling is followed.
+    for (const m of text.matchAll(/from\s*["'](\.[^"']+?)(?:\.ts)?["']/g)) {
+      const next = path.resolve(path.dirname(file), `${m[1]}.ts`);
       if (fs.existsSync(next)) collect(next);
     }
   };
@@ -176,6 +179,11 @@ async function buildBackend() {
       if (fs.existsSync(target)) collect(target);
     }
   }
+  // Every shared module is compiled before any import is rewritten. The
+  // rewrite decides "does a compiled sibling exist?" — asked while the loop
+  // above is still writing files, a module that sorts later answers no and the
+  // import is left extensionless. Node's ESM loader then cannot resolve it and
+  // the packaged backend dies at startup.
   for (const [src, rel] of sharedSources) {
     const out = path.join(outDir, rel.replace(/\.ts$/, ".mjs"));
     fs.mkdirSync(path.dirname(out), { recursive: true });
@@ -190,6 +198,9 @@ async function buildBackend() {
       loader: { ".ts": "ts" },
       logLevel: "silent",
     });
+  }
+  for (const rel of sharedSources.values()) {
+    const out = path.join(outDir, rel.replace(/\.ts$/, ".mjs"));
     const text = fs.readFileSync(out, "utf8");
     // web/src modules import each other without extensions (the Next bundler
     // resolves that; Node's ESM loader does not). Add .mjs when the target

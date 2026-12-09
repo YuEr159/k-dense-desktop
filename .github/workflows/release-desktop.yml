@@ -156,6 +156,14 @@ jobs:
       - name: Verify the bundle is self-sufficient
         run: node desktop/scripts/verify-externals.mjs
 
+      # The mac job gets this for free from `dist:mac`, so a bundle that could
+      # not resolve its own imports failed there and only there — d10 published
+      # a Windows installer whose backend died on startup. Load the packaged
+      # backend the same way `dist` does, before building the installer.
+      - name: Verify the packaged backend starts
+        working-directory: desktop
+        run: node scripts/verify-runtime-session.mjs
+
       - name: Build installer
         working-directory: desktop
         run: npx electron-builder --config electron-builder.json --win
