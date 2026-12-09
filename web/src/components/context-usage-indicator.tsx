@@ -11,12 +11,15 @@ export function ContextUsageIndicator({
   usage,
   onCompact,
   compactDisabled = false,
+  compactBusy = false,
 }: {
   usage: ContextUsage | null;
   /** When provided, a "Compact now" action sits next to the gauge. */
   onCompact?: () => void;
   /** True while a run streams (Pi's compact() would abort it). */
   compactDisabled?: boolean;
+  /** True while a compaction is in flight; the button spins instead of firing twice. */
+  compactBusy?: boolean;
 }) {
   if (!usage) return null;
 
@@ -94,18 +97,23 @@ export function ContextUsageIndicator({
             <br />
             Summarize older messages to free context. Kady keeps a state block
             (plan, notebook entries, result ids, environment) ahead of the summary.
-            {compactDisabled ? " Available once the current run finishes." : ""}
+            {compactBusy
+              ? " Compacting now…"
+              : compactDisabled
+                ? " Available once the current run finishes."
+                : ""}
           </>
         }
       >
         <button
           type="button"
           onClick={onCompact}
-          disabled={compactDisabled}
+          disabled={compactDisabled || compactBusy}
           aria-label="Compact context now"
+          aria-busy={compactBusy}
           className="inline-flex h-7 items-center rounded-md px-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
         >
-          <ScissorsIcon className="size-3.5" aria-hidden />
+          <ScissorsIcon className={cn("size-3.5", compactBusy && "animate-pulse")} aria-hidden />
         </button>
       </InfoTooltip>
       <InfoTooltip

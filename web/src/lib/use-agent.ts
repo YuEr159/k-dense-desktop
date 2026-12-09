@@ -171,6 +171,18 @@ export interface RetryState {
   message?: string;
 }
 
+/**
+ * One in-flight context compaction, from Pi's `compaction_start` frame.
+ *
+ * Summarizing a long context is a full model call, so it can run for tens of
+ * seconds with no other output. `reason` separates the two cases the user
+ * needs told apart: `manual` (they pressed the button or typed `/compact`) and
+ * `threshold`/`overflow` (Pi did it on its own inside a run).
+ */
+export interface CompactionState {
+  reason: "manual" | "threshold" | "overflow";
+}
+
 /** A frame from the backend SSE stream (see server/src/agent/events.ts). */
 export interface AgentFrame {
   type: string;
@@ -824,6 +836,7 @@ export function useAgent(projectId?: string) {
   const [reconnecting, setReconnecting] = useState(false);
   const [runState, setRunState] = useState<AgentRunState>("idle");
   const [retrying, setRetrying] = useState<RetryState | null>(null);
+  const [compacting, setCompacting] = useState<CompactionState | null>(null);
   const [pendingSteers, setPendingSteers] = useState<string[]>([]);
   const [pendingFollowUps, setPendingFollowUps] = useState<string[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -864,9 +877,11 @@ export function useAgent(projectId?: string) {
         consumer.outcome = frame.kind === "budget" ? "blocked" : "error";
         setRunState(consumer.outcome);
         setRetrying(null);
+        setCompacting(null);
       } else if (frame.type === "done") {
         consumer.sawDone = true;
         setRetrying(null);
+        setCompacting(null);
       } else if (frame.type === "retry") {
         // Pi restarts a transiently failed turn with backoff. Showing it keeps
         // an 8-second pause from reading as a hang, and `retry_end` clears it.
@@ -878,6 +893,16 @@ export function useAgent(projectId?: string) {
         });
       } else if (frame.type === "retry_end") {
         setRetrying(null);
+      } else if (frame.type === "compaction_start") {
+        // Same reasoning as `retry`: the summary call emits nothing else, so
+        // without this the UI looks frozen for the whole call. Cleared by the
+        // compaction card's own frame, and by `done`/`error` as a fallback —
+        // an aborted compaction emits `compaction_end` with no result, which
+        // `toClientFrame` deliberately maps to null.
+        const reason = frame.reason;
+        setCompacting({
+          reason: reason === "manual" || reason === "overflow" ? reason : "threshold",
+        });
       } else if (frame.type === "run_start" && typeof frame.runId === "string") {
         consumer.currentRunId = frame.runId;
         lastRunIdRef.current = frame.runId;
@@ -893,6 +918,10 @@ export function useAgent(projectId?: string) {
       }
       if (frame.type === "tool_end" && frame.toolName === "subagent") {
         setSubagentCompletions((count) => count + 1);
+      }
+      // The compaction card is the success signal; `done`/`error` cover abort.
+      if (frame.type === "message_start" && frame.role === "custom" && frame.customType === "compaction") {
+        setCompacting(null);
       }
 
       const result = applyFrameToTranscript(
@@ -1371,6 +1400,11 @@ export function useAgent(projectId?: string) {
       const id = sessionIdRef.current;
       if (!id) return { ok: false, reason: "no_session" };
       if (sendClaimRef.current || clientFetchRef.current) return { ok: false, reason: "streaming" };
+      // This path is a plain POST, not an SSE run, so Pi's `compaction_start`
+      // frame has no stream to reach the client on. Setting the state here is
+      // what gives the scissors button and `/compact` their in-progress
+      // feedback — the same state the streaming path gets from the frame.
+      setCompacting({ reason: "manual" });
       try {
         const response = await apiFetch(
           `/sessions/${encodeURIComponent(id)}/compact`,
@@ -1412,6 +1446,8 @@ export function useAgent(projectId?: string) {
         };
       } catch (error) {
         return { ok: false, reason: "error", detail: (error as Error).message };
+      } finally {
+        setCompacting(null);
       }
     },
     [nextId, scopedProjectId],
@@ -1581,6 +1617,7 @@ export function useAgent(projectId?: string) {
   const stop = useCallback(async (): Promise<string[]> => {
     messagePublisher.flush();
     setRetrying(null);
+    setCompacting(null);
     clientFetchRef.current?.abort();
     const id = sessionIdRef.current;
     let restored: string[] = [];
@@ -1644,6 +1681,7 @@ export function useAgent(projectId?: string) {
     reconnecting,
     runState,
     retrying,
+    compacting,
     sessionId,
     send,
     stop,

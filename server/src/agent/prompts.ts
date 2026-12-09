@@ -19,6 +19,7 @@ import { KADY_PI_AGENT_DIR } from "../config.ts";
 import type { ProjectPaths } from "../projects.ts";
 import { stripFrontmatterBlock } from "./prompt-expansion.ts";
 import { upgradeSeededText } from "./seeded-text.ts";
+import { RESERVED_COMMAND_NAMES } from "../../../web/src/lib/compaction-commands.ts";
 
 export type PromptScope = "project" | "global";
 export const PROMPT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -55,6 +56,14 @@ export function promptsDir(paths: ProjectPaths, scope: PromptScope): string {
 
 function assertName(name: string): void {
   if (!PROMPT_NAME_RE.test(name)) throw new PromptOperationFailure(400, `Invalid template name "${name}"`);
+  // Action commands win the name in the composer and at the run route, so a
+  // template saved under one could never be invoked. Refuse up front instead.
+  if (RESERVED_COMMAND_NAMES.has(name.toLowerCase())) {
+    throw new PromptOperationFailure(
+      409,
+      `"${name}" is a built-in command name. Pick a different template name.`,
+    );
+  }
 }
 
 /** Frontmatter as flat `key: value` lines (Pi's own parser is equally lenient here). */

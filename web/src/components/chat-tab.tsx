@@ -39,7 +39,7 @@ import {
   ThinkingSelector,
   type ThinkingLevel,
 } from "@/components/thinking-selector";
-import { apiFetch } from "@/lib/projects";
+import { apiFetch, putProjectCompaction } from "@/lib/projects";
 import { onChatPrefill } from "@/lib/chat-prefill";
 import { buildSkillsContext, type Skill } from "@/components/skills-selector";
 import { AddContextMenu } from "@/components/add-context-menu";
@@ -65,6 +65,13 @@ import { SystemCard } from "@/components/system-card";
 import { PermissionCard } from "@/components/permission-card";
 import { CommandBlockChip } from "@/components/command-block-chip";
 import { parseCommandBlock, slashMenuItems, type SlashMenuItem } from "@/lib/command-blocks";
+import {
+  AUTOCOMPACT_BOUNDS,
+  describeCompactionCommand,
+  isCompactionCommandName,
+  parseCompactionCommand,
+  resolveAutocompactValue,
+} from "@/lib/compaction-commands";
 import { usePromptTemplates } from "@/lib/use-prompts";
 import { KadyFileIcon } from "@/components/file-icon";
 import { ScientificResultCard } from "@/components/scientific-result-card";
@@ -732,6 +739,7 @@ function ChatInput({
   onModelChange,
   contextUsage,
   onCompact,
+  compactBusy = false,
   selectedComputeTarget,
   onComputeTargetChange,
   thinkingLevel,
@@ -787,6 +795,8 @@ function ChatInput({
   contextUsage: ContextUsage | null;
   /** "Compact now" for the context gauge; undefined hides the action. */
   onCompact?: () => void;
+  /** True while a compaction runs, so the button cannot fire a second one. */
+  compactBusy?: boolean;
   selectedComputeTarget: ModalInstance | null;
   onComputeTargetChange: (instance: ModalInstance | null) => void;
   thinkingLevel: ThinkingLevel;
@@ -1321,6 +1331,7 @@ function ChatInput({
                 usage={contextUsage}
                 onCompact={onCompact}
                 compactDisabled={isStreaming}
+                compactBusy={compactBusy}
               />
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -1814,6 +1825,7 @@ export const ChatTab = forwardRef<ChatTabHandle, ChatTabProps>(function ChatTab(
     reconnecting,
     runState,
     retrying,
+    compacting,
     send,
     stop,
     steer,
@@ -2252,6 +2264,98 @@ export const ChatTab = forwardRef<ChatTabHandle, ChatTabProps>(function ChatTab(
     else toast.error(result.detail ?? "Compaction failed.");
   }, [compact]);
 
+  /**
+   * Run `/compact` or `/autocompact` and report the outcome.
+   *
+   * Returns true when the text was a command (whatever its result), so the
+   * composer clears instead of sending it to the model — and false for
+   * ordinary text, which then takes the normal route. A malformed
+   * `/autocompact` still counts as a command: sending `"/autocompact 12"` to
+   * the model would be worse than an error toast.
+   */
+  const runCompactionCommand = useCallback(
+    async (text: string): Promise<boolean> => {
+      // Composer-appended context lives on later lines; only the first is the
+      // command, matching how the server expands templates.
+      const firstLine = text.split("\n", 1)[0];
+      const command = parseCompactionCommand(firstLine);
+      if (!command) {
+        // A leading reserved name that failed to parse is still ours: sending
+        // `/autocompact 400kk` to the model would answer about compacting
+        // instead of telling the user the value is wrong.
+        if (!isCompactionCommandName(firstLine)) return false;
+        toast.error(
+          `Usage: /autocompact 400k · /autocompact 70% · /autocompact off. ` +
+            `Accepted range is ${AUTOCOMPACT_BOUNDS.min.toLocaleString()}–${AUTOCOMPACT_BOUNDS.max.toLocaleString()} tokens.`,
+        );
+        return true;
+      }
+
+      if (command.kind === "compact") {
+        // No instructions: the shared handler, so the toast copy and the error
+        // reporting stay identical to the scissors button's.
+        if (!command.instructions) {
+          await handleCompact();
+          return true;
+        }
+        const result = await compact(command.instructions);
+        if (result.ok) {
+          toast.success(
+            `Context compacted: ${result.tokensBefore.toLocaleString()} tokens` +
+              (result.estimatedTokensAfter !== null
+                ? ` → about ${result.estimatedTokensAfter.toLocaleString()}`
+                : "") +
+              (result.costUsd > 0 ? ` · ${formatUsd(result.costUsd)}` : ""),
+          );
+        } else if (result.reason === "streaming") {
+          toast.error("Wait for the current run to finish before compacting.");
+        } else if (result.reason === "budget") {
+          toast.error(result.detail ?? "Project spend limit reached.");
+        } else if (result.reason === "no_session" || result.reason === "too_small") {
+          toast.info(result.detail ?? "Nothing to compact yet.");
+        } else {
+          toast.error(result.detail ?? "Compaction failed.");
+        }
+        return true;
+      }
+
+      if (command.value !== null) {
+        const tokens = resolveAutocompactValue(command, contextUsage?.contextWindow);
+        if (tokens === null) {
+          toast.error(
+            "This model's context window isn't known yet, so a percentage can't be resolved. Use a token count instead, e.g. /autocompact 400k.",
+          );
+          return true;
+        }
+        // Checked here as well as server-side so a literal over-range count
+        // (`/autocompact 2000`) reports the range instead of round-tripping to
+        // the same server error.
+        if (tokens < AUTOCOMPACT_BOUNDS.min || tokens > AUTOCOMPACT_BOUNDS.max) {
+          toast.error(
+            `That works out to ${tokens.toLocaleString()} tokens, outside the allowed ` +
+              `${AUTOCOMPACT_BOUNDS.min.toLocaleString()}–${AUTOCOMPACT_BOUNDS.max.toLocaleString()} range.`,
+          );
+          return true;
+        }
+      }
+      try {
+        const saved = await putProjectCompaction(projectId, { autoCompactWindow: command.value });
+        if (saved.autoCompactWindow === null) {
+          toast.success("Auto-compaction trigger cleared — Kady will use the default reserve instead.");
+        } else {
+          toast.success(
+            `Auto-compaction now starts at ${saved.autoCompactWindow.toLocaleString()} tokens ` +
+              `(${describeCompactionCommand({ ...command, value: saved.autoCompactWindow, unit: "tokens" })}).`,
+          );
+        }
+      } catch (error) {
+        toast.error((error as Error).message || "Couldn't save the auto-compaction trigger.");
+      }
+      return true;
+    },
+    [compact, handleCompact, contextUsage, projectId],
+  );
+
   const handleSend = useCallback(
     async (text: string, intent: SendIntent, images: PromptImage[] = []): Promise<boolean> => {
       if (!initialSessionReady && !getSessionId()) return false;
@@ -2267,6 +2371,11 @@ export const ChatTab = forwardRef<ChatTabHandle, ChatTabProps>(function ChatTab(
       if (selectedBudgetBlocked) return false;
       const trimmed = text.trim();
       if (!trimmed) return false;
+      // Action commands are handled here and never reach the model: expanding
+      // them into a prompt would ask the model to describe compacting instead
+      // of compacting. The server repeats this check as a fallback for other
+      // clients, from the same parser.
+      if (await runCompactionCommand(trimmed)) return true;
       const sendNow = () =>
         send(
           trimmed,
@@ -2333,6 +2442,7 @@ export const ChatTab = forwardRef<ChatTabHandle, ChatTabProps>(function ChatTab(
       attachedFiles,
       thinkingDisabled,
       thinkingLevel,
+      runCompactionCommand,
     ],
   );
 
@@ -2501,6 +2611,13 @@ export const ChatTab = forwardRef<ChatTabHandle, ChatTabProps>(function ChatTab(
             {reconnecting ? "Reconnecting to this run…" : "Restoring this conversation… Retrying if the server is unavailable."}
           </p>
         )}
+        {compacting && (
+          <p role="status" className="mb-2 text-xs text-muted-foreground" data-testid="compacting-banner">
+            {compacting.reason === "manual"
+              ? "Compacting the context… this runs a model call and can take a while."
+              : "Context is full — compacting it automatically before the reply continues…"}
+          </p>
+        )}
         {retrying && (
           <p role="status" className="mb-2 text-xs text-amber-600 dark:text-amber-400" data-testid="retrying-banner">
             {`The provider failed — retrying (${retrying.attempt}/${retrying.max})`}
@@ -2537,6 +2654,7 @@ export const ChatTab = forwardRef<ChatTabHandle, ChatTabProps>(function ChatTab(
             }}
             contextUsage={contextUsage}
             onCompact={handleCompact}
+            compactBusy={compacting !== null}
             selectedComputeTarget={selectedComputeTarget}
             onComputeTargetChange={(target) => {
               markChipsTouched();

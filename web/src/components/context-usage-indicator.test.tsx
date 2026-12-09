@@ -87,4 +87,20 @@ describe("ContextUsageIndicator compact action", () => {
     );
     expect(screen.getByRole("button", { name: "Compact context now" })).toBeDisabled();
   });
+
+  it("blocks a second compaction while one is running", () => {
+    const onCompact = vi.fn();
+    render(
+      <TooltipProvider>
+        <ContextUsageIndicator usage={usage} onCompact={onCompact} compactBusy />
+      </TooltipProvider>,
+    );
+    const button = screen.getByRole("button", { name: "Compact context now" });
+    expect(button).toBeDisabled();
+    // Summarizing is a full model call; a second POST would be refused with a
+    // 409 anyway, but only after the button appeared to do nothing.
+    expect(button).toHaveAttribute("aria-busy", "true");
+    fireEvent.click(button);
+    expect(onCompact).not.toHaveBeenCalled();
+  });
 });

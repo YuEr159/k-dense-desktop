@@ -353,3 +353,87 @@ describe("project compaction settings", () => {
     });
   });
 });
+
+describe("action commands at POST /sessions/:id/run", () => {
+  it("/compact compacts and ledgers instead of prompting the model", async () => {
+    const project = createProject({ name: "Slash compact" });
+    const s = new FakeSession();
+    fakeSessions.set("c1", s);
+    const res = await app.inject({
+      method: "POST",
+      url: "/sessions/c1/run",
+      headers: headers(project.id),
+      payload: { message: "/compact keep the QC thresholds" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ok: true, command: "compact", tokensBefore: 120_000 });
+    expect(s.compactCalls).toEqual(["keep the QC thresholds"]);
+    expect(costRows(project.id, "c1")).toHaveLength(1);
+    // No prompt() was called: the fake has no prompt(), so reaching one would
+    // have thrown rather than quietly billing a model turn.
+    expect(isRunClaimed(project.id, "c1")).toBe(false);
+  });
+
+  it("/autocompact stores an absolute token trigger", async () => {
+    const p = createProject({ name: "Slash autocompact" });
+    fakeSessions.set("c1", new FakeSession());
+    const res = await app.inject({
+      method: "POST",
+      url: "/sessions/c1/run",
+      headers: headers(p.id),
+      payload: { message: "/autocompact 400k" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ok: true, command: "autocompact", autoCompactWindow: 400_000 });
+    const settings = JSON.parse(
+      fs.readFileSync(path.join(resolvePaths(p.id).sandbox, ".pi", "settings.json"), "utf-8"),
+    );
+    expect(settings.compaction.autoCompactWindow).toBe(400_000);
+  });
+
+  it("resolves a percentage against the session's model window", async () => {
+    const p = createProject({ name: "Slash percent" });
+    const s = new FakeSession();
+    // getContextUsage reports the window the route should use.
+    fakeSessions.set("c1", s);
+    Object.assign(s, { model: { id: "fake-model", provider: "openrouter", contextWindow: 200_000 } });
+    const res = await app.inject({
+      method: "POST",
+      url: "/sessions/c1/run",
+      headers: headers(p.id),
+      payload: { message: "/autocompact 50%" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ autoCompactWindow: 100_000 });
+  });
+
+  it("clears the trigger with `off`", async () => {
+    const p = createProject({ name: "Slash autocompact off" });
+    fakeSessions.set("c1", new FakeSession());
+    await app.inject({
+      method: "POST", url: "/sessions/c1/run", headers: headers(p.id), payload: { message: "/autocompact 400k" },
+    });
+    const res = await app.inject({
+      method: "POST", url: "/sessions/c1/run", headers: headers(p.id), payload: { message: "/autocompact off" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ autoCompactWindow: null });
+  });
+
+  it("answers a usage error for a bare or malformed /autocompact instead of dispatching it", async () => {
+    fakeSessions.set("c1", new FakeSession());
+    for (const message of ["/autocompact", "/autocompact nonsense", "/autocompact 12"]) {
+      const res = await app.inject({
+        method: "POST", url: "/sessions/c1/run", headers: headers(), payload: { message },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ reason: "invalid_value" });
+    }
+  });
+
+  it("keeps the parser's bounds in step with the settings writer", async () => {
+    const { AUTOCOMPACT_BOUNDS } = await import("../../web/src/lib/compaction-commands.ts");
+    const { COMPACTION_BOUNDS } = await import("../src/agent/compaction-settings.ts");
+    expect(AUTOCOMPACT_BOUNDS).toEqual(COMPACTION_BOUNDS.autoCompactWindow);
+  });
+});

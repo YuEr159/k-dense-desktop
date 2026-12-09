@@ -431,6 +431,11 @@ export function toClientFrame(
       if (role === "custom") return customMessageFrame(ev.message as CustomMessageLike, sandboxRoot);
       return { type: "message_start", role };
     }
+    case "compaction_start":
+      // Summarizing a long context is a full model call that can run for tens
+      // of seconds. The end frame only arrives afterwards, so without this the
+      // UI sits silent and looks wedged.
+      return { type: "compaction_start", reason: ev.reason };
     case "compaction_end": {
       if (ev.aborted || !ev.result) return null;
       // One code path client-side: a compaction renders as a system card.

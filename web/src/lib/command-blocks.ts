@@ -5,6 +5,7 @@
  * regex for skills; templates use Kady's own `<prompt-template>` wrapper.
  */
 import { stripComposerContext } from "./composer-context";
+import { RESERVED_COMMAND_NAMES } from "./compaction-commands";
 
 export interface CommandBlock {
   kind: "skill" | "template";
@@ -43,8 +44,29 @@ export interface SlashMenuItem {
   label: string;
   description: string;
   argumentHint?: string;
-  kind: "template" | "skill";
+  /** `command` runs an action in the client/server and never reaches the model. */
+  kind: "template" | "skill" | "command";
 }
+
+/**
+ * Built-in action commands. They come first in the menu because they cannot be
+ * renamed or shadowed: a template called `compact` would be unreachable, which
+ * is why the server refuses to save one under a reserved name.
+ */
+export const ACTION_COMMANDS: ReadonlyArray<Omit<SlashMenuItem, "kind">> = [
+  {
+    command: "/compact",
+    label: "/compact",
+    description: "Summarize the conversation now to free context.",
+    argumentHint: "[instructions]",
+  },
+  {
+    command: "/autocompact",
+    label: "/autocompact",
+    description: "Set the context size at which compaction starts automatically.",
+    argumentHint: "<400k | 70% | off>",
+  },
+];
 
 /** Items for the composer's `/` menu, filtered by the text typed after `/`. */
 export function slashMenuItems(
@@ -55,13 +77,17 @@ export function slashMenuItems(
 ): SlashMenuItem[] {
   const q = query.toLowerCase();
   const items: SlashMenuItem[] = [
-    ...templates.map((t) => ({
-      command: `/${t.name}`,
-      label: `/${t.name}`,
-      description: t.description,
-      ...(t.argumentHint ? { argumentHint: t.argumentHint } : {}),
-      kind: "template" as const,
-    })),
+    ...ACTION_COMMANDS.map((c) => ({ ...c, kind: "command" as const })),
+    ...templates
+      // A template under a reserved name would never be reached.
+      .filter((t) => !RESERVED_COMMAND_NAMES.has(t.name.toLowerCase()))
+      .map((t) => ({
+        command: `/${t.name}`,
+        label: `/${t.name}`,
+        description: t.description,
+        ...(t.argumentHint ? { argumentHint: t.argumentHint } : {}),
+        kind: "template" as const,
+      })),
     ...skills.map((s) => ({
       command: `/skill:${s.name}`,
       label: `/skill:${s.name}`,

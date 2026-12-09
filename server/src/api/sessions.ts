@@ -77,7 +77,13 @@ import {
   listSessions,
 } from "../agent/session-registry.ts";
 import { parseThinkingLevel } from "../agent/thinking.ts";
-import { readCompactionSettings, reserveForWindow } from "../agent/compaction-settings.ts";
+import { readCompactionSettings, reserveForWindow, validateCompactionPatch, writeCompactionSettings } from "../agent/compaction-settings.ts";
+import {
+  isCompactionCommandName,
+  parseCompactionCommand,
+  resolveAutocompactValue,
+  type CompactionCommand,
+} from "../../../web/src/lib/compaction-commands.ts";
 import { readRetrySettings } from "../agent/retry-settings.ts";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import {
@@ -123,6 +129,159 @@ function expandChatCommand(paths: ReturnType<typeof activePaths>, text: string):
     skills: [...skills.values()],
     templates: expandableTemplates(paths),
   }).text;
+}
+
+/**
+ * Execute an action-shaped chat command (`/compact`, `/autocompact`) without
+ * calling the model.
+ *
+ * Takes the whole parsed command rather than the raw text so the browser and
+ * this route cannot drift on what counts as a valid argument.
+ */
+async function runKadyCommand(
+  command: CompactionCommand,
+  session: AgentSession,
+  sessionId: string,
+  paths: ReturnType<typeof activePaths>,
+): Promise<{ status: 200 | 400 | 402 | 409 | 502; body: Record<string, unknown> }> {
+  if (command.kind === "compact") {
+    const outcome = await runManualCompaction(session, sessionId, command.instructions);
+    return { status: outcome.status, body: { ...outcome.body, command: "compact" } };
+  }
+
+  const window = session.model?.contextWindow ?? 0;
+  let value = command.value;
+  if (value !== null && command.unit === "percent") {
+    const resolved = resolveAutocompactValue({ ...command, value }, window);
+    if (resolved === null) {
+      // Writing 0 would clamp to MIN_REPLY_HEADROOM and compact every turn.
+      return {
+        status: 400,
+        body: {
+          detail:
+            "This session's model context window is unknown, so a percentage cannot be resolved. Use a token count instead.",
+          reason: "no_context_window",
+        },
+      };
+    }
+    value = resolved;
+  }
+  const patch = { autoCompactWindow: value };
+  const invalid = validateCompactionPatch(patch);
+  if (invalid) {
+    return { status: 400, body: { detail: invalid, reason: "invalid_value" } };
+  }
+  const written = writeCompactionSettings(paths, patch);
+  if (!written) {
+    return {
+      status: 409,
+      body: {
+        detail: "The project settings file could not be read, so it was left untouched.",
+        reason: "settings_unreadable",
+      },
+    };
+  }
+  // The trigger reaches live sessions through the run route's per-run
+  // override, so nothing else has to be pushed here.
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      command: "autocompact",
+      autoCompactWindow: written.autoCompactWindow,
+    },
+  };
+}
+
+/**
+ * Compact a session now, outside any run, and ledger the summary call.
+ *
+ * Shared by `POST /sessions/:id/compact` (the scissors button) and the
+ * `/compact` chat command, so both paths claim the session, check the budget
+ * and record the cost identically. Returns an HTTP status alongside the body
+ * rather than touching `reply`, because one caller is a route and the other is
+ * a command branch inside the run route.
+ */
+async function runManualCompaction(
+  session: AgentSession,
+  sessionId: string,
+  rawInstructions: unknown,
+): Promise<{ status: 200 | 402 | 409 | 502; body: Record<string, unknown> }> {
+  const projectId = currentProjectId();
+  // Claim before billing/auth awaits, just like a chat run. Pi's compact()
+  // aborts existing work, so a second compaction must never enter it.
+  const claim = session.isStreaming || session.isCompacting
+    ? null
+    : claimRun(projectId, sessionId);
+  if (!claim) {
+    return {
+      status: 409,
+      body: { detail: "Wait for the current run to finish before compacting", reason: "streaming" },
+    };
+  }
+  const resumeMessages = deferSessionMessages(session, projectId);
+  try {
+    const instructions =
+      typeof rawInstructions === "string" ? rawInstructions.slice(0, 2_000) : undefined;
+    const billing = session.model
+      ? await billingForModel(session.model, getModelRuntime())
+      : { provider: "unknown", authType: "none" as const, billingMode: "payg" as const };
+    const budget = isBudgetExceeded(projectId);
+    if (billingCountsTowardBudget(billing) && budget.exceeded) {
+      return {
+        status: 402,
+        body: {
+          detail:
+            `Project spend limit reached ($${budget.totalUsd.toFixed(2)} / ` +
+            `$${(budget.limitUsd ?? 0).toFixed(2)}). Raise the limit in project settings.`,
+          reason: "budget",
+        },
+      };
+    }
+    const before = snapshot(session);
+    let result: Awaited<ReturnType<typeof session.compact>>;
+    try {
+      result = await session.compact(instructions);
+    } catch (err) {
+      const message = (err as Error).message;
+      // Pi refuses when every message fits inside `keepRecentTokens`; that
+      // is a normal state, not a failure.
+      if (/nothing to compact/i.test(message)) {
+        return {
+          status: 409,
+          body: {
+            detail:
+              "Nothing to compact yet: the whole conversation still fits inside the recent-context window.",
+            reason: "too_small",
+          },
+        };
+      }
+      return { status: 502, body: { detail: `Compaction failed: ${message}` } };
+    }
+    const entry = recordRun({
+      sessionId,
+      projectId,
+      model: session.model ? modelReference(session.model) : "unknown",
+      role: "agent",
+      before: emptySnapshot(),
+      after: snapshotDelta(before, snapshot(session)),
+      billing,
+    });
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        tokensBefore: result.tokensBefore,
+        estimatedTokensAfter: result.estimatedTokensAfter ?? null,
+        costUsd: entry?.costUsd ?? 0,
+        billingMode: billing.billingMode,
+        contextUsage: contextUsageForClient(session) ?? null,
+      },
+    };
+  } finally {
+    claim.release();
+    resumeMessages();
+  }
 }
 
 /**
@@ -661,78 +820,14 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
   app.post<{ Params: { id: string }; Body: { instructions?: string } }>(
     "/sessions/:id/compact",
     async (req, reply) => {
-      const projectId = currentProjectId();
-      const sessionId = req.params.id;
-      const session = await getSession(projectId, activePaths(), sessionId);
+      const session = await getSession(currentProjectId(), activePaths(), req.params.id);
       if (!session) {
         reply.code(404);
         return { detail: "No such session" };
       }
-      // Claim before billing/auth awaits, just like a chat run. Pi's compact()
-      // aborts existing work, so a second compaction must never enter it.
-      const claim = session.isStreaming || session.isCompacting
-        ? null
-        : claimRun(projectId, sessionId);
-      if (!claim) {
-        reply.code(409);
-        return { detail: "Wait for the current run to finish before compacting", reason: "streaming" };
-      }
-      const resumeMessages = deferSessionMessages(session, projectId);
-      try {
-        const instructions =
-          typeof req.body?.instructions === "string" ? req.body.instructions.slice(0, 2_000) : undefined;
-        const billing = session.model
-          ? await billingForModel(session.model, getModelRuntime())
-          : { provider: "unknown", authType: "none" as const, billingMode: "payg" as const };
-        const budget = isBudgetExceeded(projectId);
-        if (billingCountsTowardBudget(billing) && budget.exceeded) {
-          reply.code(402);
-          return {
-            detail:
-              `Project spend limit reached ($${budget.totalUsd.toFixed(2)} / ` +
-              `$${(budget.limitUsd ?? 0).toFixed(2)}). Raise the limit in project settings.`,
-            reason: "budget",
-          };
-        }
-        const before = snapshot(session);
-        let result: Awaited<ReturnType<typeof session.compact>>;
-        try {
-          result = await session.compact(instructions);
-        } catch (err) {
-          const message = (err as Error).message;
-          // Pi refuses when every message fits inside `keepRecentTokens`; that
-          // is a normal state, not a failure.
-          if (/nothing to compact/i.test(message)) {
-            reply.code(409);
-            return {
-              detail: "Nothing to compact yet: the whole conversation still fits inside the recent-context window.",
-              reason: "too_small",
-            };
-          }
-          reply.code(502);
-          return { detail: `Compaction failed: ${message}` };
-        }
-        const entry = recordRun({
-          sessionId,
-          projectId,
-          model: session.model ? modelReference(session.model) : "unknown",
-          role: "agent",
-          before: emptySnapshot(),
-          after: snapshotDelta(before, snapshot(session)),
-          billing,
-        });
-        return {
-          ok: true,
-          tokensBefore: result.tokensBefore,
-          estimatedTokensAfter: result.estimatedTokensAfter ?? null,
-          costUsd: entry?.costUsd ?? 0,
-          billingMode: billing.billingMode,
-          contextUsage: contextUsageForClient(session) ?? null,
-        };
-      } finally {
-        claim.release();
-        resumeMessages();
-      }
+      const result = await runManualCompaction(session, req.params.id, req.body?.instructions);
+      reply.code(result.status);
+      return result.body;
     },
   );
 
@@ -836,6 +931,27 @@ export async function registerSessionRoutes(app: FastifyInstance): Promise<void>
       // answer with a custom message (a notice card) instead of a model turn.
       const prompt = expandChatCommand(paths, body.message);
       const dispatchExtensionCommand = prompt === body.message && /^\/[a-z]/i.test(prompt);
+      // Action commands never reach the model: `/compact` summarizes now and
+      // `/autocompact` edits the project trigger. The browser composer
+      // intercepts these before the request is made, so this branch exists for
+      // API scripts and child agents driving the same endpoint — the answer is
+      // a JSON result rather than an SSE stream, which those callers can read.
+      const compactionCommand = parseCompactionCommand(prompt);
+      if (compactionCommand) {
+        const outcome = await runKadyCommand(compactionCommand, session, sessionId, paths);
+        reply.code(outcome.status);
+        return outcome.body;
+      }
+      // A reserved name that did not parse (bare `/autocompact`) is still ours:
+      // letting it fall through as an extension command would have Pi answer
+      // "unknown command" for something Kady owns.
+      if (isCompactionCommandName(prompt)) {
+        reply.code(400);
+        return {
+          detail: "Usage: /autocompact 400k · /autocompact 70% · /autocompact off",
+          reason: "invalid_value",
+        };
+      }
       const parsedImages = parseRunImages(body.images);
       if ("error" in parsedImages) {
         reply.code(400);

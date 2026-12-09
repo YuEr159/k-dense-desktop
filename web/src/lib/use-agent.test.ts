@@ -291,6 +291,138 @@ describe("useAgent notebook accumulation", () => {
   });
 });
 
+describe("useAgent compaction progress", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("marks a compaction in progress and clears it when the card lands", async () => {
+    const encoder = new TextEncoder();
+    let eventsController!: ReadableStreamDefaultController<Uint8Array>;
+    vi.spyOn(projects, "apiFetch").mockImplementation(async (path: string) => {
+      if (path === "/sessions/live/run/state") {
+        return new Response(
+          JSON.stringify({
+            status: "running",
+            run: {
+              runId: "run-1",
+              prompt: "long prompt",
+              baseline: { messages: [], contextUsage: null },
+              frames: [{ seq: 1, type: "run_start", runId: "run-1" }],
+              lastSeq: 1,
+            },
+          }),
+        );
+      }
+      if (path === "/sessions/live/interview") return new Response(JSON.stringify({ pending: null }));
+      if (path.startsWith("/sessions/live/run/events")) {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              eventsController = c;
+            },
+          }),
+        );
+      }
+      throw new Error(`unexpected apiFetch path: ${path}`);
+    });
+
+    const { result } = renderHook(() => useAgent("p"));
+    let loadPromise!: Promise<SessionLoadOutcome>;
+    act(() => {
+      loadPromise = result.current.loadSession("live");
+    });
+    await waitFor(() => expect(result.current.sessionId).toBe("live"));
+    expect(result.current.compacting).toBeNull();
+
+    // 1. Pi starts summarizing. Nothing else is emitted for the whole call,
+    //    so this frame is the only signal the UI gets.
+    await act(async () => {
+      eventsController.enqueue(
+        encoder.encode(`data: ${JSON.stringify({ seq: 2, type: "compaction_start", reason: "threshold" })}\n\n`),
+      );
+    });
+    await waitFor(() => expect(result.current.compacting).toEqual({ reason: "threshold" }));
+
+    // 2. The result card both records the compaction and ends the state.
+    await act(async () => {
+      eventsController.enqueue(
+        encoder.encode(
+          `data: ${JSON.stringify({
+            seq: 3,
+            type: "message_start",
+            role: "custom",
+            customType: "compaction",
+            content: "Context compacted",
+            details: { tokensBefore: 150_000, reason: "threshold" },
+          })}\n\n`,
+        ),
+      );
+    });
+    await waitFor(() => expect(result.current.compacting).toBeNull());
+    expect(result.current.messages.some((m) => m.customType === "compaction")).toBe(true);
+
+    await act(async () => {
+      eventsController.enqueue(encoder.encode(`data: ${JSON.stringify({ seq: 4, type: "done" })}\n\n`));
+      eventsController.close();
+      await loadPromise;
+    });
+  });
+
+  it("clears an aborted compaction on the terminal frame", async () => {
+    const encoder = new TextEncoder();
+    let eventsController!: ReadableStreamDefaultController<Uint8Array>;
+    vi.spyOn(projects, "apiFetch").mockImplementation(async (path: string) => {
+      if (path === "/sessions/live/run/state") {
+        return new Response(
+          JSON.stringify({
+            status: "running",
+            run: {
+              runId: "run-1",
+              prompt: "long prompt",
+              baseline: { messages: [], contextUsage: null },
+              frames: [{ seq: 1, type: "run_start", runId: "run-1" }],
+              lastSeq: 1,
+            },
+          }),
+        );
+      }
+      if (path === "/sessions/live/interview") return new Response(JSON.stringify({ pending: null }));
+      if (path.startsWith("/sessions/live/run/events")) {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              eventsController = c;
+            },
+          }),
+        );
+      }
+      throw new Error(`unexpected apiFetch path: ${path}`);
+    });
+
+    const { result } = renderHook(() => useAgent("p"));
+    let loadPromise!: Promise<SessionLoadOutcome>;
+    act(() => {
+      loadPromise = result.current.loadSession("live");
+    });
+    await waitFor(() => expect(result.current.sessionId).toBe("live"));
+
+    await act(async () => {
+      eventsController.enqueue(
+        encoder.encode(`data: ${JSON.stringify({ seq: 2, type: "compaction_start", reason: "manual" })}\n\n`),
+      );
+    });
+    await waitFor(() => expect(result.current.compacting).toEqual({ reason: "manual" }));
+
+    // An aborted compaction emits compaction_end with no result, which
+    // `toClientFrame` maps to null — so `done` is the only thing left to clear it.
+    await act(async () => {
+      eventsController.enqueue(encoder.encode(`data: ${JSON.stringify({ seq: 3, type: "done" })}\n\n`));
+      eventsController.close();
+      await loadPromise;
+    });
+    expect(result.current.compacting).toBeNull();
+  });
+});
+
 describe("useAgent live-run reconnect", () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -974,9 +1106,20 @@ describe("useAgent compact()", () => {
     expect(result.current.contextUsage).toEqual({ tokens: 150_000, contextWindow: 200_000, percent: 75 });
 
     let outcome!: Awaited<ReturnType<typeof result.current.compact>>;
-    await act(async () => {
-      outcome = await result.current.compact("keep thresholds");
+    // `compact()` sets the in-progress state before its first await, so a
+    // synchronous `act` flushes it; an async `act` would batch the whole call
+    // and the state would never be observable. The response is left to resolve
+    // on its own — the mock is already async, so the assertion below still
+    // lands while the request is in flight.
+    let outcomePromise!: Promise<Awaited<ReturnType<typeof result.current.compact>>>;
+    act(() => {
+      outcomePromise = result.current.compact("keep thresholds");
     });
+    expect(result.current.compacting).toEqual({ reason: "manual" });
+    await act(async () => {
+      outcome = await outcomePromise;
+    });
+    expect(result.current.compacting).toBeNull();
     expect(outcome).toEqual({ ok: true, tokensBefore: 150_000, estimatedTokensAfter: 12_000, costUsd: 0.02 });
     const post = calls.find((c) => c.path === "/sessions/s/compact");
     expect(post).toMatchObject({ method: "POST", body: JSON.stringify({ instructions: "keep thresholds" }) });

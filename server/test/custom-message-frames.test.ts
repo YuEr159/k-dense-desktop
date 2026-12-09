@@ -111,7 +111,17 @@ describe("toClientFrame custom + compaction", () => {
     expect(
       toClientFrame({ type: "compaction_end", reason: "manual", aborted: true, willRetry: false, result: undefined } as never),
     ).toBeNull();
-    expect(toClientFrame({ type: "compaction_start", reason: "manual" } as never)).toBeNull();
+    // The start frame is what keeps a long summary call from looking frozen:
+    // the client shows an in-progress notice until the end card arrives, and
+    // falls back to `done`/`error` when the compaction was aborted.
+    expect(toClientFrame({ type: "compaction_start", reason: "manual" } as never)).toEqual({
+      type: "compaction_start",
+      reason: "manual",
+    });
+    expect(toClientFrame({ type: "compaction_start", reason: "threshold" } as never)).toEqual({
+      type: "compaction_start",
+      reason: "threshold",
+    });
   });
 });
 

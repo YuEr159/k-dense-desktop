@@ -36,11 +36,32 @@ describe("slashMenuItems", () => {
     { name: "stats-check", description: "Audit statistics" },
   ];
   const skills = [{ name: "lab-protocol", description: "Wet-lab protocol" }];
-  it("lists templates then skills, prefix matches first", () => {
-    expect(slashMenuItems("", templates, skills).map((i) => i.command)).toEqual(["/qc", "/stats-check", "/skill:lab-protocol"]);
-    expect(slashMenuItems("s", templates, skills).map((i) => i.command)).toEqual(["/stats-check", "/skill:lab-protocol"]);
-    expect(slashMenuItems("protocol", templates, skills).map((i) => i.command)).toEqual(["/skill:lab-protocol"]);
+  // Built-in action commands are always offered first; they own their names,
+  // so nothing can shadow them.
+  const ACTIONS = ["/compact", "/autocompact"];
+  it("lists action commands, then templates, then skills, prefix matches first", () => {
+    expect(slashMenuItems("", templates, skills).map((i) => i.command)).toEqual([
+      ...ACTIONS,
+      "/qc",
+      "/stats-check",
+      "/skill:lab-protocol",
+    ]);
+    // Queries below match the actions' own descriptions too ("context"), so
+    // they assert on the non-action subset.
+    const nonAction = (query: string) =>
+      slashMenuItems(query, templates, skills)
+        .map((i) => i.command)
+        .filter((command) => !ACTIONS.includes(command));
+    expect(nonAction("s")).toEqual(["/stats-check", "/skill:lab-protocol"]);
+    expect(nonAction("protocol")).toEqual(["/skill:lab-protocol"]);
     expect(slashMenuItems("zzz", templates, skills)).toEqual([]);
     expect(slashMenuItems("qc", templates, skills)[0]).toMatchObject({ argumentHint: "<file>", kind: "template" });
+    expect(slashMenuItems("comp", templates, skills)[0]).toMatchObject({ command: "/compact", kind: "command" });
+  });
+
+  it("hides a template whose name a built-in command owns", () => {
+    const shadowing = [...templates, { name: "compact", description: "Stale template" }];
+    const commands = slashMenuItems("compact", shadowing, []).map((i) => i.command);
+    expect(commands.filter((c) => c === "/compact")).toHaveLength(1);
   });
 });

@@ -100,6 +100,22 @@ describe("prompt templates", () => {
     res = await app.inject({ method: "DELETE", url: "/prompts/nope", headers: hd(projectId) });
     expect(res.statusCode).toBe(404);
   });
+
+  it("refuses a template under a reserved action-command name", async () => {
+    // `/compact` and `/autocompact` are handled before template expansion in
+    // both the composer and the run route, so a template saved under one of
+    // those names could never be invoked.
+    for (const name of ["compact", "autocompact", "Compact"]) {
+      const res = await app.inject({
+        method: "POST",
+        url: "/prompts",
+        headers: h(projectId),
+        payload: { name },
+      });
+      expect(res.statusCode).toBe(409);
+      expect((res.json() as { detail: string }).detail).toContain("built-in command");
+    }
+  });
 });
 
 describe("skill model-invocation toggle", () => {
