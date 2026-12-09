@@ -118,7 +118,9 @@ describe("POST /sandbox/upload", () => {
     const res = await upload(files);
     expect(res.statusCode).toBe(200);
     expect(fs.readdirSync(path.join(uploadDir(), "big")).length).toBe(600);
-  });
+    // 1200 multipart parts plus 600 file writes is IO-bound, not CPU-bound;
+    // the default 5 s was measured on an idle machine only.
+  }, 30_000);
 
   it("preserves folder uploads and permits directory aliases within the sandbox", async () => {
     const target = path.join(uploadDir(), "dataset");

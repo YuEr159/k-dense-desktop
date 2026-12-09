@@ -20,7 +20,11 @@ async function preview(kind: string, name: string, key = "", slice = 0) {
   return JSON.parse(res.stdout);
 }
 
-describe.runIf(depsOk)("bounded scientific data previews", () => {
+// Each case shells out to the Python helper against a freshly generated
+// fixture, and the fixtures themselves are built in beforeAll (h5py, pyarrow
+// and astropy imports alone take seconds). The 5 s default was below what a
+// single preview costs, so the suite failed on a warm machine too.
+describe.runIf(depsOk)("bounded scientific data previews", { timeout: 30_000 }, () => {
   it("switches XLSX sheets, bounds rows and does not evaluate formulas", async () => {
     const first = await preview("tables", "study.xlsx");
     expect(first.collections).toEqual(["Measurements", "Conditions"]);

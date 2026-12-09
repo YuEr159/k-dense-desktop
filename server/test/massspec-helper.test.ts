@@ -20,7 +20,10 @@ async function jcampPreview(records: string) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
-describe("massspec_helper", () => {
+// Some cases carry their own 15 s budget; the rest fell back to the 5 s
+// default, which is under what a helper invocation costs on a loaded runner.
+// Set it on the suite so every case shares one budget.
+describe("massspec_helper", { timeout: 30_000 }, () => {
   it.runIf(depsOk)("summarizes an MGF peak list", async () => {
     const res = await runSciHelper("massspec", "summarize", [path.join(FIX, "sample.mgf")]);
     expect(res.status).toBe(0);

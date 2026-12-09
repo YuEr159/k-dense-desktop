@@ -16,7 +16,11 @@ function tmpOut(name: string): string {
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 
-describe("imaging_helper", () => {
+// Per-case budgets below cover the ones that were tuned, but a case added
+// without one silently falls back to the 5 s default — which is under what a
+// single helper invocation can cost once the venv is cold. Set it on the suite
+// so every case shares the budget the tuned ones already use.
+describe("imaging_helper", { timeout: 30_000 }, () => {
   it.runIf(depsOk)("summarizes a NIfTI volume", async () => {
     const res = await runSciHelper("imaging", "summarize", [path.join(FIX, "sample.nii.gz")]);
     expect(res.status).toBe(0);
