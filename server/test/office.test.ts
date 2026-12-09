@@ -29,7 +29,11 @@ beforeAll(() => ensureProjectExists("default"));
 beforeEach(() => { for (const name of ["report.docx", "slides.pptx", "workbook.xlsx"]) fs.copyFileSync(path.join(fixtures, name), file(name)); });
 afterAll(async () => { await app.close(); fs.rmSync(PROJECTS_ROOT, { recursive: true, force: true }); });
 
-describe("Office preview and binary editor saves", () => {
+// Every case here shells out to the Python office helper, and most make
+// several such calls; a single invocation measured 0.6-1.5 s against the warm
+// venv, so the 5 s default left these tests one slow machine away from
+// failing. The other helper suites (arrays, chem, imaging) use 15 s.
+describe("Office preview and binary editor saves", { timeout: 30_000 }, () => {
   it.each(["report.docx", "slides.pptx", "workbook.xlsx"])("loads and atomically replaces %s with provenance", async name => {
     const response = await get(name, true);
     expect(response.statusCode, response.body).toBe(200);

@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
-import { HELPERS_DIR } from "../helpers-env.ts";
+import { HELPERS_DIR, helperVenvState } from "../helpers-env.ts";
+import { DATA_ROOT, REPO_ROOT } from "../config.ts";
 import { activePaths, touchProject } from "../projects.ts";
 import { currentProjectId } from "../scope.ts";
 import { guessMime, safePath, SandboxError } from "../sandbox-fs.ts";
@@ -44,12 +45,37 @@ async function readBounded(target: string): Promise<Buffer> {
   } finally { await file.close(); }
 }
 
+/**
+ * Why the helper's dependencies are missing depends on the install shape.
+ *
+ * A source checkout builds its venv in-tree at prep time, so a missing module
+ * means that pass did not finish and a restart retries it. A packaged install
+ * keeps the venv in the writable data root and syncs it in the background at
+ * boot — restarting re-runs the same download, so the useful thing to say is
+ * whether that sync is still running or gave up.
+ */
+export function missingHelperMessage(
+  packaged: boolean = DATA_ROOT !== REPO_ROOT,
+  state: { state: string; detail?: string } = helperVenvState(),
+): string {
+  if (!packaged) {
+    return "Office preview dependencies are unavailable. Restart Kady to finish helper setup.";
+  }
+  if (state.state === "syncing") {
+    return "Office preview dependencies are still installing (first launch downloads them). Try again in a few minutes.";
+  }
+  if (state.state === "unavailable") {
+    return "Office preview dependencies could not be installed because uv was not found. Reinstall Kady, then reopen this document.";
+  }
+  return `Office preview dependencies failed to install${state.detail ? ` (${state.detail})` : ""}. Check the network or set a package mirror, then restart Kady.`;
+}
+
 async function run(args: string[]) {
   const result = await runHelperScript(helper, args);
   if (result.status !== 0) {
     const missing = /No module named/.test(result.stderr);
     throw new SandboxError(missing ? 503 : result.status === 5 ? 422 : 500,
-      missing ? "Office preview dependencies are unavailable. Restart Kady to finish helper setup." : result.stderr || "Office document processing failed");
+      missing ? missingHelperMessage() : result.stderr || "Office document processing failed");
   }
   return JSON.parse(result.stdout);
 }

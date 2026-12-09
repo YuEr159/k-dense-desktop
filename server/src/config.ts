@@ -34,6 +34,20 @@ export const PROJECTS_ROOT = path.resolve(
     : path.join(DATA_ROOT, "projects"),
 );
 
+
+// A test run must never fall back to the real `projects/` directory. Vitest
+// cannot stop a file that imports this module before `vitest.config.ts` has
+// applied its `env` block (a helper imported at collection time, a runner
+// invoked without the config), and a suite that writes there would touch the
+// user's actual projects. Vitest always sets VITEST; the normal configuration
+// supplies an isolated temporary root, so this only fires when that failed.
+if (process.env.VITEST && PROJECTS_ROOT === path.join(REPO_ROOT, "projects")) {
+  throw new Error(
+    "Tests require an isolated KADY_PROJECTS_ROOT. Run `npm test` from server/ instead of invoking vitest directly.",
+  );
+}
+
+
 /**
  * Model price/capability catalogue read at runtime by agent/models.ts.
  *
