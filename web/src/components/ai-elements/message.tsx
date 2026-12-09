@@ -72,8 +72,14 @@ export const MessageContent = ({
 }: MessageContentProps) => (
   <div
     className={cn(
-      "is-user:dark flex w-fit min-w-0 max-w-full flex-col gap-2 overflow-hidden text-sm",
-      "group-[.is-user]:ml-auto group-[.is-user]:rounded-lg group-[.is-user]:bg-secondary group-[.is-user]:px-4 group-[.is-user]:py-3 group-[.is-user]:text-foreground",
+      // `w-full`, not `w-fit`: shrink-to-fit sizes the bubble from its widest
+      // child, so a collapsed disclosure or a reasoning block (whose text is
+      // `whitespace-pre-wrap`) set the width instead of the transcript column.
+      // The bubble then also grew while the model's thinking streamed in, and
+      // widened past the code blocks inside it. Filling the column and letting
+      // `min-w-0` children clip keeps the width a property of the pane.
+      "is-user:dark flex w-full min-w-0 max-w-full flex-col gap-2 overflow-hidden text-sm",
+      "group-[.is-user]:ml-auto group-[.is-user]:w-fit group-[.is-user]:rounded-lg group-[.is-user]:bg-secondary group-[.is-user]:px-4 group-[.is-user]:py-3 group-[.is-user]:text-foreground",
       "group-[.is-assistant]:text-foreground",
       className
     )}
