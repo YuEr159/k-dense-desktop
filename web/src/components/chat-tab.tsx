@@ -67,7 +67,6 @@ import { CommandBlockChip } from "@/components/command-block-chip";
 import { parseCommandBlock, slashMenuItems, type SlashMenuItem } from "@/lib/command-blocks";
 import {
   AUTOCOMPACT_BOUNDS,
-  describeCompactionCommand,
   isCompactionCommandName,
   parseCompactionCommand,
   resolveAutocompactValue,
@@ -2339,13 +2338,27 @@ export const ChatTab = forwardRef<ChatTabHandle, ChatTabProps>(function ChatTab(
         }
       }
       try {
-        const saved = await putProjectCompaction(projectId, { autoCompactWindow: command.value });
+        // Sends `enabled` with the number: the switch in Settings is the same
+        // setting, so writing a trigger while leaving it off would show a live
+        // number beside an "off" switch. `off` turns automatic compaction off
+        // outright rather than silently reverting to the legacy reserve.
+        const saved = await putProjectCompaction(projectId, {
+          autoCompactWindow: command.value,
+          enabled: command.value !== null,
+        });
         if (saved.autoCompactWindow === null) {
-          toast.success("Auto-compaction trigger cleared — Kady will use the default reserve instead.");
+          toast.success("Automatic compaction is off. Turn it back on in Settings → Project → Context compaction.");
         } else {
+          const resolved =
+            command.unit === "percent" && contextUsage?.contextWindow
+              ? ` — ${command.value}% of this model's ${contextUsage.contextWindow.toLocaleString()}-token window`
+              : "";
+          // The switch is part of what this command just did, so say so: a
+          // user who had turned automatic compaction off would otherwise see
+          // the number appear and not know it started working again.
           toast.success(
-            `Auto-compaction now starts at ${saved.autoCompactWindow.toLocaleString()} tokens ` +
-              `(${describeCompactionCommand({ ...command, value: saved.autoCompactWindow, unit: "tokens" })}).`,
+            `Auto-compaction is on and starts at ${saved.autoCompactWindow.toLocaleString()} tokens${resolved}. ` +
+              "This number applies to every model in the project; each run converts it to that model's window.",
           );
         }
       } catch (error) {

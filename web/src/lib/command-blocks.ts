@@ -63,7 +63,10 @@ export const ACTION_COMMANDS: ReadonlyArray<Omit<SlashMenuItem, "kind">> = [
   {
     command: "/autocompact",
     label: "/autocompact",
-    description: "Set the context size at which compaction starts automatically.",
+    // Says it switches automatic compaction on, because that is what it does:
+    // the same setting as the switch in Settings → Project → Context
+    // compaction, so a user who had it off needs to know this turns it back on.
+    description: "Turn automatic compaction on and set the context size where it starts.",
     argumentHint: "<400k | 70% | off>",
   },
 ];

@@ -374,9 +374,18 @@ describe("action commands at POST /sessions/:id/run", () => {
     expect(isRunClaimed(project.id, "c1")).toBe(false);
   });
 
-  it("/autocompact stores an absolute token trigger", async () => {
+  // The trigger and the switch are one setting. Writing the number without
+  // `enabled` left Settings showing "off" beside a live-looking trigger, and
+  // `off` that only cleared the number silently fell back to the legacy
+  // reserve — automatic compaction kept running behind a switch reading off.
+  it("/autocompact stores the trigger and switches automatic compaction on", async () => {
     const p = createProject({ name: "Slash autocompact" });
     fakeSessions.set("c1", new FakeSession());
+    fs.mkdirSync(path.join(resolvePaths(p.id).sandbox, ".pi"), { recursive: true });
+    fs.writeFileSync(
+      path.join(resolvePaths(p.id).sandbox, ".pi", "settings.json"),
+      JSON.stringify({ compaction: { enabled: false, reserveTokens: 8_192 } }),
+    );
     const res = await app.inject({
       method: "POST",
       url: "/sessions/c1/run",
@@ -384,11 +393,20 @@ describe("action commands at POST /sessions/:id/run", () => {
       payload: { message: "/autocompact 400k" },
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ ok: true, command: "autocompact", autoCompactWindow: 400_000 });
+    expect(res.json()).toMatchObject({
+      ok: true,
+      command: "autocompact",
+      autoCompactWindow: 400_000,
+      enabled: true,
+    });
     const settings = JSON.parse(
       fs.readFileSync(path.join(resolvePaths(p.id).sandbox, ".pi", "settings.json"), "utf-8"),
     );
     expect(settings.compaction.autoCompactWindow).toBe(400_000);
+    expect(settings.compaction.enabled).toBe(true);
+    // The older reserve is left alone: it is what Pi falls back to if the
+    // trigger is ever cleared, and the trigger wins while it is set.
+    expect(settings.compaction.reserveTokens).toBe(8_192);
   });
 
   it("resolves a percentage against the session's model window", async () => {
@@ -404,12 +422,24 @@ describe("action commands at POST /sessions/:id/run", () => {
       payload: { message: "/autocompact 50%" },
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ autoCompactWindow: 100_000 });
+    // Both halves of the answer: the stored count, and the percentage and
+    // window it came from — Settings shows one absolute number for every
+    // model, so the chat has to say which model it was resolved against.
+    expect(res.json()).toMatchObject({
+      autoCompactWindow: 100_000,
+      resolvedFromPercent: 50,
+      resolvedWindow: 200_000,
+    });
   });
 
-  it("clears the trigger with `off`", async () => {
+  it("turns automatic compaction off with `off` instead of reverting to the reserve", async () => {
     const p = createProject({ name: "Slash autocompact off" });
     fakeSessions.set("c1", new FakeSession());
+    fs.mkdirSync(path.join(resolvePaths(p.id).sandbox, ".pi"), { recursive: true });
+    fs.writeFileSync(
+      path.join(resolvePaths(p.id).sandbox, ".pi", "settings.json"),
+      JSON.stringify({ compaction: { reserveTokens: 8_192 } }),
+    );
     await app.inject({
       method: "POST", url: "/sessions/c1/run", headers: headers(p.id), payload: { message: "/autocompact 400k" },
     });
@@ -417,7 +447,14 @@ describe("action commands at POST /sessions/:id/run", () => {
       method: "POST", url: "/sessions/c1/run", headers: headers(p.id), payload: { message: "/autocompact off" },
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ autoCompactWindow: null });
+    expect(res.json()).toMatchObject({ autoCompactWindow: null, enabled: false });
+    const settings = JSON.parse(
+      fs.readFileSync(path.join(resolvePaths(p.id).sandbox, ".pi", "settings.json"), "utf-8"),
+    );
+    // Clearing only the number would have left `enabled: true` with the
+    // legacy reserve still in force — compaction would keep firing at 8K.
+    expect(settings.compaction.enabled).toBe(false);
+    expect(settings.compaction.autoCompactWindow).toBeUndefined();
   });
 
   it("answers a usage error for a bare or malformed /autocompact instead of dispatching it", async () => {

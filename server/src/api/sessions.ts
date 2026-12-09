@@ -77,7 +77,7 @@ import {
   listSessions,
 } from "../agent/session-registry.ts";
 import { parseThinkingLevel } from "../agent/thinking.ts";
-import { readCompactionSettings, reserveForWindow, validateCompactionPatch, writeCompactionSettings } from "../agent/compaction-settings.ts";
+import { compactionOverrideFor, readCompactionSettings, validateCompactionPatch, writeCompactionSettings } from "../agent/compaction-settings.ts";
 import {
   isCompactionCommandName,
   parseCompactionCommand,
@@ -151,7 +151,9 @@ async function runKadyCommand(
 
   const window = session.model?.contextWindow ?? 0;
   let value = command.value;
+  let resolvedFromPercent: number | null = null;
   if (value !== null && command.unit === "percent") {
+    resolvedFromPercent = value;
     const resolved = resolveAutocompactValue({ ...command, value }, window);
     if (resolved === null) {
       // Writing 0 would clamp to MIN_REPLY_HEADROOM and compact every turn.
@@ -166,7 +168,11 @@ async function runKadyCommand(
     }
     value = resolved;
   }
-  const patch = { autoCompactWindow: value };
+  // The switch is part of the setting, not a separate step: writing a trigger
+  // while `enabled` stayed false would leave Settings showing "off" beside a
+  // number that looks live, and clearing the trigger the user just set by
+  // hand would read as "off" while the legacy reserve below still compacted.
+  const patch = value === null ? { autoCompactWindow: null, enabled: false } : { autoCompactWindow: value, enabled: true };
   const invalid = validateCompactionPatch(patch);
   if (invalid) {
     return { status: 400, body: { detail: invalid, reason: "invalid_value" } };
@@ -189,6 +195,12 @@ async function runKadyCommand(
       ok: true,
       command: "autocompact",
       autoCompactWindow: written.autoCompactWindow,
+      enabled: written.enabled,
+      // A percentage was resolved against this session's model; Settings shows
+      // one absolute number applied to every model, so say which one it now is.
+      ...(resolvedFromPercent !== null && value !== null
+        ? { resolvedFromPercent, resolvedWindow: window }
+        : {}),
     },
   };
 }
@@ -295,14 +307,12 @@ async function runManualCompaction(
  *
  * Children are separate processes and cannot see overrides, so the same
  * numbers also reach them through `compaction.modelOverrides` — written at
- * subagent launch, in `subagent-control.ts`, again from `reserveForWindow`.
+ * subagent launch, in `subagent-control.ts`, from the same `reserveForWindow`.
  */
 function applyCompactionTrigger(session: AgentSession, paths: ReturnType<typeof activePaths>): void {
   const settings = readCompactionSettings(paths);
-  const window = session.model?.contextWindow;
-  if (settings.autoCompactWindow === null || !window || window <= 0) return;
-  session.settingsManager.applyOverrides({
-    compaction: { reserveTokens: reserveForWindow(settings.autoCompactWindow, window) },
+  session.settingsManager?.applyOverrides({
+    compaction: compactionOverrideFor(settings, session.model?.contextWindow),
   });
 }
 

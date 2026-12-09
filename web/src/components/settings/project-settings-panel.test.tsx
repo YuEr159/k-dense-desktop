@@ -107,6 +107,51 @@ describe("ProjectSettingsPanel", () => {
     );
   });
 
+  // The switch and the trigger are one setting, and `/autocompact` writes both.
+  // The card has to agree: turning the switch off must not leave a trigger
+  // looking live behind it, and the input must say so rather than accepting a
+  // number it will not use.
+  it("disables the trigger field and keeps the number when automatic compaction is off", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(projectsLib, "getProjectCompaction").mockResolvedValue({
+      ...compaction,
+      autoCompactWindow: 400_000,
+    });
+    const put = vi.spyOn(projectsLib, "putProjectCompaction").mockResolvedValue({
+      ...compaction,
+      enabled: false,
+      autoCompactWindow: 400_000,
+    });
+    render(<ProjectSettingsPanel projectId="p1" />);
+
+    const trigger = await screen.findByLabelText("Start compacting at tokens");
+    expect(trigger).toHaveValue(400000);
+    expect(trigger).toBeEnabled();
+
+    await user.click(screen.getByRole("switch", { name: "Automatic compaction" }));
+    expect(trigger).toBeDisabled();
+    // The number stays on screen: switching the trigger off must not silently
+    // destroy what the user typed, or turning it back on would come up blank.
+    expect(trigger).toHaveValue(400000);
+    expect(
+      screen.getByText(/Automatic compaction is off, so this trigger and the reserve below are not used/),
+    ).toBeInTheDocument();
+
+    await user.click(
+      within(screen.getByTestId("compaction-settings")).getByRole("button", { name: "Save" }),
+    );
+    // Written with `enabled: false` and the trigger intact: the run route reads
+    // `enabled` first, so the number cannot take effect while the switch is off.
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith("p1", {
+        enabled: false,
+        reserveTokens: 16000,
+        keepRecentTokens: 20000,
+        autoCompactWindow: 400_000,
+      }),
+    );
+  });
+
   it("names the stored fields Pi would reject instead of showing them as healthy", async () => {
     vi.spyOn(projectsLib, "getProjectCompaction").mockResolvedValue({
       ...compaction,

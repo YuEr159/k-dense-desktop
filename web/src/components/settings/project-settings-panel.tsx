@@ -620,11 +620,22 @@ function CompactionCard({ projectId }: { projectId: string }) {
                 placeholder="Leave empty to use the reserve below"
                 onChange={(e) => setTriggerAt(e.target.value)}
                 aria-label="Start compacting at tokens"
+                disabled={!enabled}
                 className="h-8 text-xs"
               />
               <span className="text-[10px] leading-relaxed">
-                The same token count on every model — each run converts it to that
-                model's window. Leave empty to keep the older “reserve” behaviour.
+                {!enabled ? (
+                  <>
+                    Automatic compaction is off, so this trigger and the reserve below
+                    are not used. Turn the switch on, or send <code>/autocompact 400k</code>{" "}
+                    in a chat to set one and switch it on.
+                  </>
+                ) : (
+                  <>
+                    The same token count on every model — each run converts it to that
+                    model's window. Leave empty to keep the older “reserve” behaviour.
+                  </>
+                )}
               </span>
             </label>
             <div className="grid grid-cols-2 gap-3">

@@ -153,6 +153,32 @@ export function reserveForWindow(autoCompactWindow: number, contextWindow: numbe
   return Math.max(0, contextWindow - trigger);
 }
 
+/**
+ * The `compaction` override one run should carry, given the stored settings and
+ * the context window of the model it will use.
+ *
+ * Both fields are always present. `SettingsManager.applyOverrides` deep-merges
+ * into the session's in-memory settings, so a field left out keeps whatever the
+ * previous run put there — switching the trigger off and on again would
+ * otherwise resurrect the reserve computed for whichever model ran in between.
+ *
+ * With the switch off, `reserveTokens` falls back to the stored value rather
+ * than the computed one: the settings card leaves `autoCompactWindow` in place
+ * when automatic compaction is turned off, and resolving it anyway would compact
+ * behind a switch that reads off.
+ */
+export function compactionOverrideFor(
+  settings: CompactionSettings,
+  contextWindow: number | undefined,
+): { enabled: boolean; reserveTokens: number } {
+  const trigger = settings.enabled ? settings.autoCompactWindow : null;
+  const resolved =
+    trigger !== null && contextWindow && contextWindow > 0
+      ? reserveForWindow(trigger, contextWindow)
+      : settings.reserveTokens;
+  return { enabled: settings.enabled, reserveTokens: resolved };
+}
+
 export type CompactionSettingsPatch = Partial<
   Pick<CompactionSettings, "enabled" | "reserveTokens" | "keepRecentTokens" | "autoCompactWindow">
 >;
@@ -232,33 +258,42 @@ export function modelOverrideKey(provider: string, id: string): string {
 }
 
 /**
- * Write one model's `reserveTokens` override.
+ * Write one model's `reserveTokens` override, or drop it with `null`.
  *
  * Returns `true` only when the file changed. Callers run on every `subagent`
  * tool call, so the unchanged case — the common one — must not touch the disk:
  * `writePiSettings` is atomic but unlocked, and two tabs writing different
  * models at once would lose one key. A lost key costs one child a default
  * trigger, and the next launch rewrites it.
+ *
+ * Removal matters as much as writing: Pi resolves `modelOverrides[key]` before
+ * the ordinary `reserveTokens`, so a trigger cleared in Settings would keep
+ * applying to every child on that model.
  */
 export function writeModelReserveTokens(
   paths: ProjectPaths,
   key: string,
-  reserveTokens: number,
+  reserveTokens: number | null,
 ): boolean {
   const settings = loadForWrite(paths);
   if (settings === null) return false;
   const compaction = { ...asRecord(settings.compaction) };
   const overrides = { ...asRecord(compaction.modelOverrides) };
   const existing = overrides[key];
-  const current = existing && typeof existing === "object" && !Array.isArray(existing)
-    ? (existing as Rec).reserveTokens
-    : undefined;
-  if (current === reserveTokens) return false;
-  overrides[key] = {
-    ...(existing && typeof existing === "object" && !Array.isArray(existing) ? (existing as Rec) : {}),
-    reserveTokens,
-  };
-  compaction.modelOverrides = overrides;
+  const existingEntry = existing && typeof existing === "object" && !Array.isArray(existing) ? (existing as Rec) : null;
+  if (reserveTokens === null) {
+    if (!(key in overrides)) return false;
+    // Only `reserveTokens` goes: a hand-set `keepRecentTokens` for the same
+    // model is the user's, and this function never wrote it.
+    if (existingEntry && "reserveTokens" in existingEntry) delete existingEntry.reserveTokens;
+    if (existingEntry && Object.keys(existingEntry).length > 0) overrides[key] = existingEntry;
+    else delete overrides[key];
+  } else {
+    if (existingEntry?.reserveTokens === reserveTokens) return false;
+    overrides[key] = { ...(existingEntry ?? {}), reserveTokens };
+  }
+  if (Object.keys(overrides).length > 0) compaction.modelOverrides = overrides;
+  else delete compaction.modelOverrides;
   writePiSettings(paths, { ...settings, compaction });
   return true;
 }

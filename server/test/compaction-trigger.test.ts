@@ -6,7 +6,9 @@ import { SettingsManager } from "@earendil-works/pi-coding-agent";
 
 import {
   MIN_REPLY_HEADROOM,
+  compactionOverrideFor,
   modelOverrideKey,
+  readCompactionSettings,
   readCompactionState,
   readModelOverrides,
   reserveForWindow,
@@ -112,6 +114,32 @@ describe("writeModelReserveTokens", () => {
     expect(writeModelReserveTokens(paths, "p/m", 1_000)).toBe(false);
     expect(fs.readFileSync(file, "utf-8")).toBe("{ not json");
   });
+
+  // Pi resolves `modelOverrides[key]` before the ordinary `reserveTokens`, so a
+  // trigger turned off in Settings has to *remove* the entry: leaving it would
+  // keep compacting every child on that model at the old point.
+  it("drops the override on null, so an off switch reaches child processes", () => {
+    const { paths } = tracked();
+    writeModelReserveTokens(paths, "p/m", 100_000);
+    expect(writeModelReserveTokens(paths, "p/m", null)).toBe(true);
+    expect(readModelOverrides(paths)).toEqual({});
+    const written = JSON.parse(fs.readFileSync(path.join(paths.sandbox, ".pi", "settings.json"), "utf-8"));
+    // The now-empty map goes too: an empty `modelOverrides` would read as a
+    // setting someone chose rather than none at all.
+    expect(written.compaction.modelOverrides).toBeUndefined();
+    // Nothing left to remove.
+    expect(writeModelReserveTokens(paths, "p/m", null)).toBe(false);
+  });
+
+  it("keeps a hand-set keepRecentTokens when only the trigger is dropped", () => {
+    const { paths, dir } = tracked();
+    fs.writeFileSync(
+      path.join(dir, ".pi", "settings.json"),
+      JSON.stringify({ compaction: { modelOverrides: { "a/one": { reserveTokens: 1_000, keepRecentTokens: 30_000 } } } }),
+    );
+    writeModelReserveTokens(paths, "a/one", null);
+    expect(readModelOverrides(paths)).toEqual({ "a/one": { keepRecentTokens: 30_000 } });
+  });
 });
 
 describe("readModelOverrides", () => {
@@ -201,6 +229,69 @@ describe("readCompactionState", () => {
   });
 });
 
+// The trigger the user typed and the switch in Settings are one setting. This
+// is the decision that joins them: the run route pushes what it returns, so a
+// wrong answer here is compaction firing with the switch off, or not firing
+// with it on.
+describe("compactionOverrideFor", () => {
+  const stored = (over: Partial<Parameters<typeof compactionOverrideFor>[0]>) => ({
+    enabled: true,
+    reserveTokens: 16_384,
+    keepRecentTokens: 20_000,
+    autoCompactWindow: null,
+    ...over,
+  });
+
+  it("converts the stored trigger against the window of the model about to run", () => {
+    expect(compactionOverrideFor(stored({ autoCompactWindow: 400_000 }), 1_050_000)).toEqual({
+      enabled: true,
+      reserveTokens: 650_000,
+    });
+    // The same trigger on a smaller model keeps its meaning rather than
+    // inheriting the reserve computed for the large one.
+    expect(compactionOverrideFor(stored({ autoCompactWindow: 400_000 }), 500_000)).toEqual({
+      enabled: true,
+      reserveTokens: 100_000,
+    });
+  });
+
+  it("keeps the stored reserve while no trigger is set", () => {
+    expect(compactionOverrideFor(stored({ reserveTokens: 8_192 }), 200_000)).toEqual({
+      enabled: true,
+      reserveTokens: 8_192,
+    });
+    // An unknown window cannot resolve a trigger; guessing one would compact at
+    // a point the user never asked for, so the stored reserve stands in.
+    expect(compactionOverrideFor(stored({ autoCompactWindow: 400_000, reserveTokens: 8_192 }), undefined)).toEqual({
+      enabled: true,
+      reserveTokens: 8_192,
+    });
+  });
+
+  it("lets the switch win over a trigger left behind by the card", () => {
+    // Turning automatic compaction off in Settings leaves `autoCompactWindow`
+    // in place. Re-resolving it here is what used to compact behind a switch
+    // that read off.
+    expect(compactionOverrideFor(stored({ enabled: false, autoCompactWindow: 400_000, reserveTokens: 8_192 }), 1_050_000)).toEqual({
+      enabled: false,
+      reserveTokens: 8_192,
+    });
+  });
+
+  it("always names both fields, so a merged override cannot keep a stale reserve", () => {
+    // `applyOverrides` deep-merges into the session's settings: a key left out
+    // inherits the previous run's value, which for `reserveTokens` was computed
+    // for whichever model ran then.
+    for (const settings of [
+      stored({ autoCompactWindow: 400_000 }),
+      stored({ reserveTokens: 8_192 }),
+      stored({ enabled: false, autoCompactWindow: 400_000 }),
+    ]) {
+      expect(Object.keys(compactionOverrideFor(settings, 1_050_000)).sort()).toEqual(["enabled", "reserveTokens"]);
+    }
+  });
+});
+
 // The run route pushes the converted reserve in memory instead of writing the
 // file, so the two properties this depends on are worth pinning: the override
 // reaches Pi's getter, and it does not clobber the tool override the session
@@ -218,9 +309,15 @@ describe("applyOverrides for the per-run trigger", () => {
     // `+grep` expands into the full base set, so the pre-override value is the
     // only stable reference for "the compaction override changed nothing here".
     const toolsBefore = manager.getDefaultTools();
-    manager.applyOverrides({ compaction: { reserveTokens: reserve } });
+    manager.applyOverrides({
+      compaction: compactionOverrideFor(
+        { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000, autoCompactWindow: 400_000 },
+        model.contextWindow,
+      ),
+    });
 
     expect(manager.getCompactionSettings(model as never).reserveTokens).toBe(reserve);
+    expect(manager.getCompactionSettings(model as never).enabled).toBe(true);
     expect(manager.getDefaultTools()).toEqual(toolsBefore);
 
     // Nothing was persisted: Pi re-reads the file on reload(), and a write here
@@ -230,5 +327,33 @@ describe("applyOverrides for the per-run trigger", () => {
       ? JSON.parse(fs.readFileSync(settingsFile, "utf-8"))
       : {};
     expect(onDisk.compaction?.reserveTokens).toBeUndefined();
+  });
+
+  // The switch is read per run from the same override, so a tab that had
+  // compaction on must stop compacting on the next run after it is turned off —
+  // and a run that turned it off must not leave the next one off.
+  it("follows the switch in both directions on the same manager", () => {
+    const made = tracked();
+    const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "kady-agent-"));
+    cleanup.push(agentDir);
+    const manager = SettingsManager.create(made.paths.sandbox, agentDir);
+    const model = { provider: "openrouter", id: "openai/gpt-6-astra", contextWindow: 1_050_000 };
+    const over = (enabled: boolean, autoCompactWindow: number | null) =>
+      manager.applyOverrides({
+        compaction: compactionOverrideFor(
+          { enabled, reserveTokens: 16_384, keepRecentTokens: 20_000, autoCompactWindow },
+          model.contextWindow,
+        ),
+      });
+
+    over(true, 400_000);
+    expect(manager.getCompactionSettings(model as never)).toMatchObject({ enabled: true, reserveTokens: 650_000 });
+
+    over(false, 400_000);
+    // Off wins over the trigger the card left in the file.
+    expect(manager.getCompactionSettings(model as never)).toMatchObject({ enabled: false, reserveTokens: 16_384 });
+
+    over(true, 400_000);
+    expect(manager.getCompactionSettings(model as never)).toMatchObject({ enabled: true, reserveTokens: 650_000 });
   });
 });

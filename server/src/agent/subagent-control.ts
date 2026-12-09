@@ -45,13 +45,17 @@ function recordChildCompactionTrigger(
   const model = ctx.modelRegistry.find(ref.slice(0, slash), ref.slice(slash + 1));
   if (!model || !model.contextWindow || model.contextWindow <= 0) return;
   const paths = resolvePaths(projectId);
-  const { autoCompactWindow } = readCompactionSettings(paths);
-  if (autoCompactWindow === null) return;
+  const { autoCompactWindow, enabled } = readCompactionSettings(paths);
   try {
+    // A child is a separate process that cannot see the lead's in-memory
+    // override, so the switch has to be written down too: with compaction off,
+    // this drops the model's override rather than leaving the trigger from an
+    // earlier launch in place, where Pi would keep applying it.
+    const triggered = enabled && autoCompactWindow !== null;
     writeModelReserveTokens(
       paths,
       modelOverrideKey(model.provider, model.id),
-      reserveForWindow(autoCompactWindow, model.contextWindow),
+      triggered ? reserveForWindow(autoCompactWindow, model.contextWindow) : null,
     );
   } catch {
     // The file is malformed or unwritable. Children fall back to Pi's default
